@@ -42,9 +42,16 @@ class ProtocolConfigGeneratorTest {
         assertTrue(swanctl.contains("mode = transport"))
         assertTrue(swanctl.contains("remote_ts = dynamic[udp/1701]"))
         assertTrue(swanctl.contains("secret = \"psk-value\""))
+        assertTrue(xl2tpd.contains("force userspace = yes"))
         assertTrue(xl2tpd.contains("lns = 203.0.113.10\n"))
         assertFalse(xl2tpd.contains("lns = 203.0.113.10:1701"))
+        assertFalse(xl2tpd.contains("ppp = "))
         assertTrue(ppp.contains("require-mschap-v2"))
+        val swanctlStep = plan.launchSteps.first { it.name == "swanctl-load" }
+        assertTrue(swanctlStep.command.contains("--load-all --uri"))
+        assertTrue(swanctlStep.command.contains("--initiate --uri"))
+        val xl2tpdStep = plan.launchSteps.first { it.name == "xl2tpd" }
+        assertTrue(xl2tpdStep.command.contains("PPPD_PATH="))
         val stepNames = plan.launchSteps.map { it.name }
         assertTrue(stepNames.containsAll(listOf("charon", "swanctl-load", "xl2tpd", "xl2tpd-dial")))
     }

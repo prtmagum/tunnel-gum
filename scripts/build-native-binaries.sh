@@ -147,8 +147,21 @@ PYEOF
   cp pppd/pppd "${OUT_DIR}/libpppd.so"
 )
 
-echo "==> Step 4/7: xl2tpd ${XL2TPD_VER}"
+echo "==> Step 4/7: xl2tpd ${XL2TPD_VER} (with PPPD_PATH override support)"
 fetch_tarball "xl2tpd" "https://github.com/xelerance/xl2tpd/archive/refs/tags/v${XL2TPD_VER}.tar.gz"
+python3 - "${BUILD_DIR}/src/xl2tpd/xl2tpd.c" << 'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "TUNNELGUM_PPPD_PATH" not in s:
+    s = s.replace(
+        "    stropt[0] = strdup (PPPD);",
+        '    const char *pppd_bin = getenv("PPPD_PATH") ? getenv("PPPD_PATH") : PPPD; /* TUNNELGUM_PPPD_PATH */\n    stropt[0] = strdup (pppd_bin);',
+        1,
+    )
+    s = s.replace("        execv (PPPD, stropt);", "        execv (pppd_bin, stropt);", 1)
+    open(p, "w").write(s)
+PYEOF
 (
   cd "${BUILD_DIR}/src/xl2tpd"
   make clean >/dev/null 2>&1 || true
@@ -174,8 +187,20 @@ printf '#include_next <linux/udp.h>\n' > "${BUILD_DIR}/src/strongswan/src/includ
   cp src/swanctl/swanctl "${OUT_DIR}/libswanctl.so"
 )
 
-echo "==> Step 6/7: sstp-client (Android system CA path)"
+echo "==> Step 6/7: sstp-client (Android system CA path + PPPD_PATH override)"
 fetch_tarball "sstp-client" "https://gitlab.com/sstp-project/sstp-client/-/archive/master/sstp-client-master.tar.gz"
+python3 - "${BUILD_DIR}/src/sstp-client/src/sstp-pppd.c" << 'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "TUNNELGUM_PPPD_PATH" not in s:
+    s = s.replace(
+        'sstp_pppd_add_arg(&args, &argc, "/usr/sbin/pppd")',
+        'sstp_pppd_add_arg(&args, &argc, getenv("PPPD_PATH") ? getenv("PPPD_PATH") : "/usr/sbin/pppd") /* TUNNELGUM_PPPD_PATH */',
+        1,
+    )
+    open(p, "w").write(s)
+PYEOF
 (
   cd "${BUILD_DIR}/src/sstp-client"
   if [[ ! -f configure ]]; then

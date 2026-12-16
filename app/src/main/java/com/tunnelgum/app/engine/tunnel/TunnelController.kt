@@ -39,7 +39,7 @@ class TunnelController(
     private val scope: CoroutineScope,
     private val onForegroundServiceToggle: (active: Boolean) -> Unit = {},
 ) {
-    private val mutex = Mutex()
+    private val cleanupMutex = Mutex()
     private val logBuffer = TunnelLogBuffer()
 
     private val _tunnelState = MutableStateFlow<TunnelState>(TunnelState.Disconnected)
@@ -47,12 +47,16 @@ class TunnelController(
 
     val logs: StateFlow<List<LogEntry>> = logBuffer.logs
 
+    @Volatile
     private var activeProfile: Profile? = null
-    private var activeRecordId: Long? = null
-    private var monitorJob: Job? = null
-    private var daemonJob: Job? = null
-    private var reconnectJob: Job? = null
+
+    @Volatile
     private var userInitiatedDisconnect = false
+
+    private var activeRecordId: Long? = null
+    private var lifecycleJob: Job? = null
+    private var monitorJob: Job? = null
+    private val daemonJobs = mutableListOf<Job>()
 
     suspend fun cleanupOrphansOnStartup() {
         if (!rootShell.isRootGranted()) return
@@ -66,29 +70,38 @@ class TunnelController(
     }
 
     fun connect(profile: Profile) {
-        scope.launch {
-            connectInternal(profile, attempt = 0)
-        }
+        userInitiatedDisconnect = false
+        cancelAllJobs()
+        lifecycleJob =
+            scope.launch {
+                runConnectLifecycle(profile)
+            }
     }
 
     fun disconnect(reason: String = "Disconnected by user") {
+        userInitiatedDisconnect = true
+        val currentName = activeProfile?.name ?: "Tunnel"
+        cancelAllJobs()
+        _tunnelState.value = TunnelState.Disconnecting(currentName)
         scope.launch {
-            disconnectInternal(reason = reason, keepKillSwitch = false)
+            cleanupMutex.withLock {
+                teardownTunnelResources(keepKillSwitch = false)
+                finalizeActiveRecord(reason)
+                activeProfile = null
+                _tunnelState.value = TunnelState.Disconnected
+                onForegroundServiceToggle(false)
+                logBuffer.append(LogSource.SYSTEM, LogLevel.INFO, reason)
+            }
         }
     }
 
     fun emergencyNetworkReset() {
+        userInitiatedDisconnect = true
+        cancelAllJobs()
         scope.launch {
-            mutex.withLock {
-                userInitiatedDisconnect = true
-                cancelBackgroundJobs()
+            cleanupMutex.withLock {
                 logBuffer.append(LogSource.ROUTING, LogLevel.WARN, "Executing Emergency Network Reset...")
-                val cmds =
-                    RoutingCommandBuilder.buildFullCleanupCommands(
-                        runtimeDir = runtimeDir,
-                        includeKillSwitchTeardown = true,
-                    )
-                cmds.forEach { rootShell.exec(it) }
+                teardownTunnelResources(keepKillSwitch = false)
                 finalizeActiveRecord("Emergency Network Reset")
                 activeProfile = null
                 _tunnelState.value = TunnelState.Disconnected
@@ -112,7 +125,7 @@ class TunnelController(
                 LogLevel.WARN,
                 "Underlying network changed; triggering seamless reconnect for ${profile.name}.",
             )
-            scheduleReconnect(profile, attempt = 1, reason = "Network handover")
+            triggerReconnect(profile, reason = "Network handover")
         }
     }
 
@@ -120,14 +133,55 @@ class TunnelController(
 
     fun currentSecretsForRedaction(): Set<String> = logBuffer.knownSecrets
 
-    private suspend fun connectInternal(
+    private suspend fun runConnectLifecycle(
         profile: Profile,
-        attempt: Int,
-    ) = mutex.withLock {
-        userInitiatedDisconnect = false
-        cancelBackgroundJobs()
+        initialAttempt: Int = 0,
+    ) {
+        var attempt = initialAttempt
+        while (!userInitiatedDisconnect) {
+            val outcome = attemptSingleConnect(profile)
+            if (outcome !is ConnectOutcome.RetryableFailure) return
 
-        // Single active tunnel rule: cleanly tear down any existing tunnel before starting a new one.
+            val holdKillSwitch = profile.routingMode == RoutingMode.FULL_TUNNEL && profile.killSwitchEnabled
+            teardownTunnelResources(keepKillSwitch = holdKillSwitch)
+            finalizeActiveRecord(outcome.reason)
+
+            if (!profile.autoReconnect || userInitiatedDisconnect) {
+                _tunnelState.value =
+                    TunnelState.Error(
+                        profileId = profile.id,
+                        profileName = profile.name,
+                        message = outcome.reason,
+                        killSwitchHolding = holdKillSwitch,
+                    )
+                if (!holdKillSwitch) {
+                    onForegroundServiceToggle(false)
+                }
+                return
+            }
+
+            attempt += 1
+            val backoffSec = (3 * (1 shl (attempt - 1).coerceAtMost(3))).coerceAtMost(30)
+            _tunnelState.value =
+                TunnelState.Reconnecting(
+                    profileId = profile.id,
+                    profileName = profile.name,
+                    protocol = profile.protocol,
+                    attempt = attempt,
+                    nextRetrySec = backoffSec,
+                    killSwitchHolding = holdKillSwitch,
+                    reason = outcome.reason,
+                )
+            logBuffer.append(
+                LogSource.SYSTEM,
+                LogLevel.WARN,
+                "Reconnecting ${profile.name} in ${backoffSec}s (attempt #$attempt): ${outcome.reason}",
+            )
+            delay(backoffSec * 1_000L)
+        }
+    }
+
+    private suspend fun attemptSingleConnect(profile: Profile): ConnectOutcome {
         if (activeProfile != null && _tunnelState.value !is TunnelState.Disconnected) {
             teardownTunnelResources(keepKillSwitch = false)
             finalizeActiveRecord("Switched to ${profile.name}")
@@ -147,16 +201,15 @@ class TunnelController(
 
         if (!rootShell.isRootGranted()) {
             failConnection(profile, "Root access denied. Grant superuser permission in KernelSU/BakaSU.")
-            return@withLock
+            return ConnectOutcome.FatalError
         }
 
         val customDir = settingsStore.settings.value.customBinaryDir
-        val resolvedBinaries = resolveRequiredBinaries(profile, customDir)
-        if (resolvedBinaries == null) {
-            return@withLock
-        }
+        val resolvedBinaries =
+            resolveRequiredBinaries(profile, customDir)
+                ?: return ConnectOutcome.FatalError
 
-        // Only start the Foreground Service after root and native binaries are verified.
+        // Start Foreground Service only after root and native binaries are verified.
         onForegroundServiceToggle(true)
 
         val serverEndpointIp = resolveHostToIp(profile.serverHost)
@@ -183,7 +236,6 @@ class TunnelController(
 
         writeRuntimeFiles(rootShell, runtimeDir, plan.filesToWrite)
 
-        // Start foreground/background daemon steps
         _tunnelState.value =
             TunnelState.Connecting(
                 profileId = profile.id,
@@ -194,11 +246,9 @@ class TunnelController(
 
         launchDaemons(profile, plan.launchSteps)
 
-        val ifaceInfo = awaitPppInterface()
-        if (ifaceInfo == null) {
-            handleUnexpectedDrop(profile, attempt, "Timed out waiting for ppp0 interface")
-            return@withLock
-        }
+        val ifaceInfo =
+            awaitPppInterface()
+                ?: return ConnectOutcome.RetryableFailure("Timed out waiting for ppp0 interface")
 
         val resolvedDns = resolveEffectiveDns(rootShell, runtimeDir, profile)
         _tunnelState.value =
@@ -224,7 +274,6 @@ class TunnelController(
         }
 
         activeRecordId = profileRepository.startConnectionRecord(profile)
-        val connectedAt = System.currentTimeMillis()
         _tunnelState.value =
             TunnelState.Connected(
                 profileId = profile.id,
@@ -236,7 +285,7 @@ class TunnelController(
                 activeDns = resolvedDns,
                 routingMode = profile.routingMode,
                 killSwitchActive = profile.routingMode == RoutingMode.FULL_TUNNEL && profile.killSwitchEnabled,
-                connectedAtEpochMs = connectedAt,
+                connectedAtEpochMs = System.currentTimeMillis(),
             )
         logBuffer.append(
             LogSource.SYSTEM,
@@ -244,6 +293,7 @@ class TunnelController(
             "Tunnel connected on ${ifaceInfo.interfaceName} (${ifaceInfo.localIp} -> ${ifaceInfo.peerIp})",
         )
         startTrafficMonitor(profile, ifaceInfo.interfaceName)
+        return ConnectOutcome.Connected
     }
 
     private suspend fun resolveRequiredBinaries(
@@ -276,10 +326,11 @@ class TunnelController(
         steps: List<com.tunnelgum.app.engine.config.DaemonLaunchStep>,
     ) {
         for (step in steps) {
+            if (userInitiatedDisconnect) return
             val source = mapLogSource(step.name)
             if (step.pidFile.isNotEmpty()) {
                 val cmdWithPid = "${step.command} & echo \$! > ${shellQuote(step.pidFile)}; wait"
-                daemonJob =
+                val job =
                     scope.launch(Dispatchers.IO) {
                         val code =
                             rootShell.execStreaming(
@@ -289,9 +340,10 @@ class TunnelController(
                             )
                         if (!userInitiatedDisconnect && _tunnelState.value is TunnelState.Connected) {
                             logBuffer.append(source, LogLevel.ERROR, "${step.name} exited unexpectedly (code $code)")
-                            scheduleReconnect(profile, attempt = 1, reason = "${step.name} exited ($code)")
+                            triggerReconnect(profile, reason = "${step.name} exited ($code)")
                         }
                     }
+                daemonJobs += job
             } else {
                 val res = rootShell.exec(step.command)
                 res.stdout.forEach { logBuffer.append(source, LogLevel.INFO, it) }
@@ -329,14 +381,14 @@ class TunnelController(
                 val rxHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
                 val txHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
 
-                while (isActive) {
+                while (isActive && !userInitiatedDisconnect) {
                     delay(TRAFFIC_POLL_MS)
                     val res = rootShell.exec("cat /proc/net/dev")
                     val counters = TrafficStatsParser.parseProcNetDev(res.stdout, interfaceName)
                     if (counters == null) {
                         if (!userInitiatedDisconnect) {
                             logBuffer.append(LogSource.PPPD, LogLevel.ERROR, "$interfaceName disappeared.")
-                            scheduleReconnect(profile, attempt = 1, reason = "$interfaceName dropped")
+                            triggerReconnect(profile, reason = "$interfaceName dropped")
                         }
                         break
                     }
@@ -370,78 +422,43 @@ class TunnelController(
             }
     }
 
-    private fun scheduleReconnect(
+    private fun triggerReconnect(
         profile: Profile,
-        attempt: Int,
         reason: String,
     ) {
-        reconnectJob?.cancel()
-        reconnectJob =
+        if (userInitiatedDisconnect) return
+        cancelAllJobs()
+        lifecycleJob =
             scope.launch {
-                handleUnexpectedDrop(profile, attempt, reason)
+                val holdKillSwitch = profile.routingMode == RoutingMode.FULL_TUNNEL && profile.killSwitchEnabled
+                teardownTunnelResources(keepKillSwitch = holdKillSwitch)
+                finalizeActiveRecord(reason)
+                if (!profile.autoReconnect || userInitiatedDisconnect) {
+                    _tunnelState.value =
+                        TunnelState.Error(
+                            profileId = profile.id,
+                            profileName = profile.name,
+                            message = reason,
+                            killSwitchHolding = holdKillSwitch,
+                        )
+                    if (!holdKillSwitch) onForegroundServiceToggle(false)
+                    return@launch
+                }
+                _tunnelState.value =
+                    TunnelState.Reconnecting(
+                        profileId = profile.id,
+                        profileName = profile.name,
+                        protocol = profile.protocol,
+                        attempt = 1,
+                        nextRetrySec = 3,
+                        killSwitchHolding = holdKillSwitch,
+                        reason = reason,
+                    )
+                delay(3_000L)
+                if (!userInitiatedDisconnect) {
+                    runConnectLifecycle(profile, initialAttempt = 1)
+                }
             }
-    }
-
-    private suspend fun handleUnexpectedDrop(
-        profile: Profile,
-        attempt: Int,
-        reason: String,
-    ) {
-        val holdKillSwitch = profile.routingMode == RoutingMode.FULL_TUNNEL && profile.killSwitchEnabled
-        teardownTunnelResources(keepKillSwitch = holdKillSwitch)
-        finalizeActiveRecord(reason)
-
-        if (!profile.autoReconnect || userInitiatedDisconnect) {
-            _tunnelState.value =
-                TunnelState.Error(
-                    profileId = profile.id,
-                    profileName = profile.name,
-                    message = reason,
-                    killSwitchHolding = holdKillSwitch,
-                )
-            if (!holdKillSwitch) {
-                onForegroundServiceToggle(false)
-            }
-            return
-        }
-
-        val nextAttempt = attempt.coerceAtLeast(1)
-        val backoffSec = (3 * (1 shl (nextAttempt - 1).coerceAtMost(3))).coerceAtMost(30)
-        _tunnelState.value =
-            TunnelState.Reconnecting(
-                profileId = profile.id,
-                profileName = profile.name,
-                protocol = profile.protocol,
-                attempt = nextAttempt,
-                nextRetrySec = backoffSec,
-                killSwitchHolding = holdKillSwitch,
-                reason = reason,
-            )
-        logBuffer.append(
-            LogSource.SYSTEM,
-            LogLevel.WARN,
-            "Reconnecting ${profile.name} in ${backoffSec}s (attempt #$nextAttempt): $reason",
-        )
-        delay(backoffSec * 1_000L)
-        if (!userInitiatedDisconnect) {
-            connectInternal(profile, attempt = nextAttempt + 1)
-        }
-    }
-
-    private suspend fun disconnectInternal(
-        reason: String,
-        keepKillSwitch: Boolean,
-    ) = mutex.withLock {
-        userInitiatedDisconnect = true
-        val currentName = activeProfile?.name ?: "Tunnel"
-        _tunnelState.value = TunnelState.Disconnecting(currentName)
-        cancelBackgroundJobs()
-        teardownTunnelResources(keepKillSwitch = keepKillSwitch)
-        finalizeActiveRecord(reason)
-        activeProfile = null
-        _tunnelState.value = TunnelState.Disconnected
-        onForegroundServiceToggle(false)
-        logBuffer.append(LogSource.SYSTEM, LogLevel.INFO, reason)
     }
 
     private suspend fun teardownTunnelResources(keepKillSwitch: Boolean) {
@@ -479,47 +496,29 @@ class TunnelController(
         onForegroundServiceToggle(false)
     }
 
-    private fun cancelBackgroundJobs() {
+    private fun cancelAllJobs() {
+        lifecycleJob?.cancel()
+        lifecycleJob = null
         monitorJob?.cancel()
         monitorJob = null
-        daemonJob?.cancel()
-        daemonJob = null
-        reconnectJob?.cancel()
-        reconnectJob = null
+        daemonJobs.forEach { it.cancel() }
+        daemonJobs.clear()
+    }
+
+    private sealed interface ConnectOutcome {
+        data object Connected : ConnectOutcome
+
+        data object FatalError : ConnectOutcome
+
+        data class RetryableFailure(val reason: String) : ConnectOutcome
     }
 
     companion object {
-        private const val PPP_POLL_ATTEMPTS = 20
+        private const val PPP_POLL_ATTEMPTS = 24
         private const val PPP_POLL_INTERVAL_MS = 500L
         private const val TRAFFIC_POLL_MS = 1_000L
         private const val SPARKLINE_CAPACITY = 30
     }
-}
-
-private suspend fun writeRuntimeFiles(
-    rootShell: RootShell,
-    runtimeDir: String,
-    files: Map<String, String>,
-) {
-    val dirQuoted = shellQuote(runtimeDir)
-    rootShell.exec("mkdir -p $dirQuoted && chmod 700 $dirQuoted")
-    files.forEach { (path, content) ->
-        val encoded = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
-        rootShell.exec("echo '$encoded' | base64 -d > ${shellQuote(path)} && chmod 600 ${shellQuote(path)}")
-    }
-}
-
-private suspend fun resolveEffectiveDns(
-    rootShell: RootShell,
-    runtimeDir: String,
-    profile: Profile,
-): List<String> {
-    if (!profile.useServerDns && profile.customDnsServers.isNotEmpty()) {
-        return profile.customDnsServers
-    }
-    val resolv = rootShell.exec("cat /etc/ppp/resolv.conf 2>/dev/null || cat $runtimeDir/resolv.conf 2>/dev/null")
-    val parsed = TrafficStatsParser.parseResolvConf(resolv.stdout)
-    return parsed.ifEmpty { profile.customDnsServers }
 }
 
 private class TunnelLogBuffer {
@@ -564,6 +563,32 @@ private class TunnelLogBuffer {
     companion object {
         private const val MAX_LOG_ENTRIES = 500
     }
+}
+
+private suspend fun writeRuntimeFiles(
+    rootShell: RootShell,
+    runtimeDir: String,
+    files: Map<String, String>,
+) {
+    val dirQuoted = shellQuote(runtimeDir)
+    rootShell.exec("mkdir -p $dirQuoted && chmod 700 $dirQuoted")
+    files.forEach { (path, content) ->
+        val encoded = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
+        rootShell.exec("echo '$encoded' | base64 -d > ${shellQuote(path)} && chmod 600 ${shellQuote(path)}")
+    }
+}
+
+private suspend fun resolveEffectiveDns(
+    rootShell: RootShell,
+    runtimeDir: String,
+    profile: Profile,
+): List<String> {
+    if (!profile.useServerDns && profile.customDnsServers.isNotEmpty()) {
+        return profile.customDnsServers
+    }
+    val resolv = rootShell.exec("cat /etc/ppp/resolv.conf 2>/dev/null || cat $runtimeDir/resolv.conf 2>/dev/null")
+    val parsed = TrafficStatsParser.parseResolvConf(resolv.stdout)
+    return parsed.ifEmpty { profile.customDnsServers }
 }
 
 private fun resolveHostToIp(host: String): String =

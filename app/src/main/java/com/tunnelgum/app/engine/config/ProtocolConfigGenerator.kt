@@ -89,29 +89,33 @@ object ProtocolConfigGenerator {
                 DaemonLaunchStep(
                     name = "swanctl-load",
                     command =
-                        "$envPrefix ${shellQuote(swanctlPath)} --uri ${shellQuote(viciUri)} " +
-                            "--load-all --file ${shellQuote(swanctlConfPath)} && " +
-                            "$envPrefix ${shellQuote(swanctlPath)} --uri ${shellQuote(viciUri)} " +
-                            "--initiate --child l2tp-transport",
+                        "$envPrefix ${shellQuote(swanctlPath)} --load-all --uri ${shellQuote(viciUri)} " +
+                            "--file ${shellQuote(swanctlConfPath)} && " +
+                            "$envPrefix ${shellQuote(swanctlPath)} --initiate --uri ${shellQuote(viciUri)} " +
+                            "--child l2tp-transport",
                     pidFile = "",
                     postStartDelayMs = 1_000L,
                 )
         }
 
-        ctx.files[xl2tpdConfPath] = buildXl2tpdConfig(ctx.profile, ctx.pppOptionsPath, ctx.pppdPath)
+        ctx.files[xl2tpdConfPath] = buildXl2tpdConfig(ctx.profile, ctx.pppOptionsPath)
         ctx.steps +=
             DaemonLaunchStep(
                 name = "xl2tpd",
                 command =
-                    "${shellQuote(xl2tpdPath)} -D -c ${shellQuote(xl2tpdConfPath)} " +
-                        "-C ${shellQuote(controlPath)} -p ${shellQuote("${ctx.dir}/xl2tpd.pid")}",
+                    "rm -f ${shellQuote(controlPath)}; " +
+                        "PPPD_PATH=${shellQuote(ctx.pppdPath)} ${shellQuote(xl2tpdPath)} -D " +
+                        "-c ${shellQuote(xl2tpdConfPath)} -C ${shellQuote(controlPath)} " +
+                        "-p ${shellQuote("${ctx.dir}/xl2tpd.pid")}",
                 pidFile = "${ctx.dir}/xl2tpd.pid",
                 postStartDelayMs = 800L,
             )
         ctx.steps +=
             DaemonLaunchStep(
                 name = "xl2tpd-dial",
-                command = "echo 'c tunnelgum' > ${shellQuote(controlPath)}",
+                command =
+                    "for i in 1 2 3 4 5; do [ -p ${shellQuote(controlPath)} ] && break; sleep 0.2; done; " +
+                        "[ -p ${shellQuote(controlPath)} ] && echo 'c tunnelgum' > ${shellQuote(controlPath)}",
                 pidFile = "",
             )
     }
@@ -133,6 +137,9 @@ object ProtocolConfigGenerator {
         val endpoint = ctx.profile.endpointDisplay
         val cmd =
             buildString {
+                append("PPPD_PATH=")
+                append(shellQuote(ctx.pppdPath))
+                append(' ')
                 append(shellQuote(sstpcPath))
                 append(" --log-stderr --log-level 2 --save-server-route ")
                 if (certFlags.isNotEmpty()) {
@@ -222,18 +229,17 @@ object ProtocolConfigGenerator {
     fun buildXl2tpdConfig(
         profile: Profile,
         pppOptionsPath: String,
-        pppdPath: String,
     ): String =
         buildString {
             appendLine("[global]")
             appendLine("port = 0")
             appendLine("access control = no")
+            appendLine("force userspace = yes")
             appendLine()
             appendLine("[lac tunnelgum]")
             appendLine("lns = ${profile.endpointDisplay}")
             appendLine("ppp debug = yes")
             appendLine("pppoptfile = $pppOptionsPath")
-            appendLine("ppp = $pppdPath")
             appendLine("length bit = yes")
             appendLine("autodial = no")
             appendLine("redial = no")

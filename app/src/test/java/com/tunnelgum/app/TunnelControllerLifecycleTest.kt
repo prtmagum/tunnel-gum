@@ -74,4 +74,63 @@ class TunnelControllerLifecycleTest {
 
             container.database.close()
         }
+
+    @Test
+    fun disconnectImmediatelyCancelsReconnectingLoopWithoutDeadlock() =
+        runTest {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val fakeShell =
+                FakeRootShell(rootGranted = true) { cmd ->
+                    when {
+                        cmd.startsWith("test -x") -> ShellResult(0, listOf("OK"))
+                        else -> ShellResult(0)
+                    }
+                }
+            val container =
+                AppContainer(
+                    context = context,
+                    rootShellOverride = fakeShell,
+                    cryptoEngineOverride = PassThroughCrypto(),
+                    inMemoryDb = true,
+                )
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val controller =
+                TunnelController(
+                    runtimeDir = container.runtimeDir,
+                    rootShell = fakeShell,
+                    binaryResolver = container.binaryResolver,
+                    profileRepository = container.profileRepository,
+                    settingsStore = container.settingsStore,
+                    scope = CoroutineScope(dispatcher),
+                    onForegroundServiceToggle = {},
+                )
+
+            val profile =
+                Profile(
+                    name = "Retry Loop Test",
+                    protocol = VpnProtocol.L2TP,
+                    serverHost = "203.0.113.10",
+                    username = "user",
+                    password = "pw",
+                    autoReconnect = true,
+                )
+            controller.connect(profile)
+            testScheduler.advanceTimeBy(15_000L)
+            testScheduler.runCurrent()
+
+            assertTrue(
+                "Expected Reconnecting state but got ${controller.tunnelState.value}",
+                controller.tunnelState.value is TunnelState.Reconnecting,
+            )
+
+            controller.disconnect()
+            advanceUntilIdle()
+
+            assertTrue(
+                "Disconnect must break Reconnecting immediately, got ${controller.tunnelState.value}",
+                controller.tunnelState.value is TunnelState.Disconnected,
+            )
+
+            container.database.close()
+        }
 }
