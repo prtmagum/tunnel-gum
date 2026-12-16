@@ -45,7 +45,12 @@ data class Profile(
         const val DEFAULT_LCP_INTERVAL_SEC = 15
         const val DEFAULT_LCP_FAILURE_COUNT = 4
         const val DEFAULT_IPSEC_PROPOSAL =
-            "aes256-sha256-modp1024,aes256-sha1-modp1024,aes128-sha1-modp1024"
+            "aes256-sha256-modp2048,aes256-sha1-modp2048," +
+                "aes256-sha256-modp1024,aes256-sha1-modp1024," +
+                "aes128-sha1-modp1024,3des-sha1-modp1024"
+        const val DEFAULT_ESP_PROPOSAL =
+            "aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1," +
+                "aes256-sha256-modp1024,aes256-sha1-modp1024"
     }
 }
 

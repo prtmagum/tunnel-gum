@@ -81,18 +81,24 @@ object ProtocolConfigGenerator {
             ctx.steps +=
                 DaemonLaunchStep(
                     name = "charon",
-                    command = "$envPrefix ${shellQuote(charonPath)} --use-syslog=no",
+                    command =
+                        "rm -f ${shellQuote(viciSocketPath)}; " +
+                            "$envPrefix ${shellQuote(charonPath)} --debug-ike 1 --debug-cfg 1 --debug-knl 1",
                     pidFile = "${ctx.dir}/charon.pid",
-                    postStartDelayMs = 1_200L,
+                    postStartDelayMs = 800L,
                 )
             ctx.steps +=
                 DaemonLaunchStep(
                     name = "swanctl-load",
                     command =
-                        "$envPrefix ${shellQuote(swanctlPath)} --load-all --uri ${shellQuote(viciUri)} " +
-                            "--file ${shellQuote(swanctlConfPath)} && " +
-                            "$envPrefix ${shellQuote(swanctlPath)} --initiate --uri ${shellQuote(viciUri)} " +
-                            "--child l2tp-transport",
+                        "for i in 1 2 3 4 5 6 7 8 9 10; do " +
+                            "[ -S ${shellQuote(viciSocketPath)} ] && break; sleep 0.25; done; " +
+                            "$envPrefix ${shellQuote(swanctlPath)} --load-creds --noprompt " +
+                            "--uri ${shellQuote(viciUri)} --file ${shellQuote(swanctlConfPath)} && " +
+                            "$envPrefix ${shellQuote(swanctlPath)} --load-conns " +
+                            "--uri ${shellQuote(viciUri)} --file ${shellQuote(swanctlConfPath)} && " +
+                            "$envPrefix ${shellQuote(swanctlPath)} --initiate " +
+                            "--uri ${shellQuote(viciUri)} --child l2tp-transport",
                     pidFile = "",
                     postStartDelayMs = 1_000L,
                 )
@@ -281,9 +287,9 @@ object ProtocolConfigGenerator {
             appendLine("        children {")
             appendLine("            l2tp-transport {")
             appendLine("                mode = transport")
-            appendLine("                local_ts = dynamic[udp/0]")
-            appendLine("                remote_ts = dynamic[udp/${profile.effectivePort}]")
-            appendLine("                esp_proposals = $proposals")
+            appendLine("                local_ts = dynamic[17]")
+            appendLine("                remote_ts = dynamic[17/${profile.effectivePort}]")
+            appendLine("                esp_proposals = ${Profile.DEFAULT_ESP_PROPOSAL}")
             appendLine("            }")
             appendLine("        }")
             appendLine("    }")

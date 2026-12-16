@@ -3,7 +3,9 @@ package com.tunnelgum.app.engine.root
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 data class ShellResult(
     val exitCode: Int,
@@ -44,12 +46,25 @@ class LibsuRootShell : RootShell {
             )
         }
 
+    /**
+     * Runs long-lived daemons (charon, xl2tpd, sstpc, pptp) in a dedicated root Shell instance
+     * so they never block libsu's shared singleton Shell used for control, polling, and Disconnect.
+     */
     override suspend fun execStreaming(
         command: String,
         onStdout: (String) -> Unit,
         onStderr: (String) -> Unit,
     ): Int =
         withContext(Dispatchers.IO) {
+            val dedicatedShell =
+                Shell.Builder.create()
+                    .setFlags(Shell.FLAG_MOUNT_MASTER)
+                    .setTimeout(10)
+                    .build()
+            val cancelHandle =
+                coroutineContext[Job]?.invokeOnCompletion {
+                    runCatching { dedicatedShell.close() }
+                }
             val outCallback =
                 object : CallbackList<String>(Shell.EXECUTOR) {
                     override fun onAddElement(element: String) {
@@ -62,6 +77,11 @@ class LibsuRootShell : RootShell {
                         onStderr(element)
                     }
                 }
-            Shell.cmd(command).to(outCallback, errCallback).exec().code
+            try {
+                dedicatedShell.newJob().add(command).to(outCallback, errCallback).exec().code
+            } finally {
+                cancelHandle?.dispose()
+                runCatching { dedicatedShell.close() }
+            }
         }
 }
