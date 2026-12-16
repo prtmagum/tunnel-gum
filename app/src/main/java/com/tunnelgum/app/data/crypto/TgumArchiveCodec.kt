@@ -24,7 +24,7 @@ data class ExportedProfileDto(
     val name: String,
     val protocol: VpnProtocol,
     val serverHost: String,
-    val port: Int,
+    val port: Int? = null,
     val username: String,
     val password: String = "",
     val ipsecPsk: String = "",

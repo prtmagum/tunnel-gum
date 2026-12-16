@@ -40,8 +40,10 @@ class ProtocolConfigGeneratorTest {
 
         assertTrue(swanctl.contains("version = 1"))
         assertTrue(swanctl.contains("mode = transport"))
+        assertTrue(swanctl.contains("remote_ts = dynamic[udp/1701]"))
         assertTrue(swanctl.contains("secret = \"psk-value\""))
-        assertTrue(xl2tpd.contains("lns = 203.0.113.10:1701"))
+        assertTrue(xl2tpd.contains("lns = 203.0.113.10\n"))
+        assertFalse(xl2tpd.contains("lns = 203.0.113.10:1701"))
         assertTrue(ppp.contains("require-mschap-v2"))
         val stepNames = plan.launchSteps.map { it.name }
         assertTrue(stepNames.containsAll(listOf("charon", "swanctl-load", "xl2tpd", "xl2tpd-dial")))

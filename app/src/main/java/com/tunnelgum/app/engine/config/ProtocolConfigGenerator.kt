@@ -130,7 +130,7 @@ object ProtocolConfigGenerator {
                     SstpCertMode.ALLOW_SELF_SIGNED -> add("--cert-warn")
                 }
             }.joinToString(" ")
-        val endpoint = "${ctx.profile.serverHost}:${ctx.profile.port}"
+        val endpoint = ctx.profile.endpointDisplay
         val cmd =
             buildString {
                 append(shellQuote(sstpcPath))
@@ -230,7 +230,7 @@ object ProtocolConfigGenerator {
             appendLine("access control = no")
             appendLine()
             appendLine("[lac tunnelgum]")
-            appendLine("lns = ${profile.serverHost}:${profile.port}")
+            appendLine("lns = ${profile.endpointDisplay}")
             appendLine("ppp debug = yes")
             appendLine("pppoptfile = $pppOptionsPath")
             appendLine("ppp = $pppdPath")
@@ -276,7 +276,7 @@ object ProtocolConfigGenerator {
             appendLine("            l2tp-transport {")
             appendLine("                mode = transport")
             appendLine("                local_ts = dynamic[udp/0]")
-            appendLine("                remote_ts = dynamic[udp/${profile.port}]")
+            appendLine("                remote_ts = dynamic[udp/${profile.effectivePort}]")
             appendLine("                esp_proposals = $proposals")
             appendLine("            }")
             appendLine("        }")

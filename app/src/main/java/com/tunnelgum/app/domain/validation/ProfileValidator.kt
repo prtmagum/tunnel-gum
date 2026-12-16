@@ -41,7 +41,8 @@ object ProfileValidator {
             if (host.isEmpty() || !hostRegex.matches(host)) {
                 add("Server host must be a valid IPv4 address or hostname.")
             }
-            if (profile.port !in MIN_PORT..MAX_PORT) {
+            val port = profile.port
+            if (port != null && port !in MIN_PORT..MAX_PORT) {
                 add("Port must be between $MIN_PORT and $MAX_PORT.")
             }
             if (profile.username.isBlank()) {

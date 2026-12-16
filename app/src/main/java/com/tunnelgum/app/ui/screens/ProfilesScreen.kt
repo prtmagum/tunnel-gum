@@ -315,7 +315,7 @@ private fun ProfileItemCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = profile.name, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "${profile.serverHost}:${profile.port} · ${profile.username}",
+                        text = "${profile.endpointDisplay} · ${profile.username}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

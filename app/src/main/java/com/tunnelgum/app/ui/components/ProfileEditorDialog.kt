@@ -75,7 +75,9 @@ fun ProfileEditorDialog(
             ),
         )
     }
-    var portText by remember(draft.id, draft.protocol) { mutableStateOf(draft.port.toString()) }
+    var portText by remember(draft.id, draft.protocol) {
+        mutableStateOf(draft.port?.toString().orEmpty())
+    }
     var mtuText by remember(draft.id) { mutableStateOf(draft.mtu.toString()) }
     var mruText by remember(draft.id) { mutableStateOf(draft.mru.toString()) }
     var splitRoutesText by remember(draft.id) { mutableStateOf(draft.splitRoutes.joinToString("\n")) }
@@ -123,7 +125,7 @@ fun ProfileEditorDialog(
 
                                 val finalized =
                                     draft.copy(
-                                        port = portText.toIntOrNull() ?: draft.protocol.defaultPort,
+                                        port = portText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
                                         mtu = mtuText.toIntOrNull() ?: Profile.DEFAULT_MTU,
                                         mru = mruText.toIntOrNull() ?: Profile.DEFAULT_MRU,
                                         splitRoutes = parsedRoutes,
@@ -190,7 +192,7 @@ fun ProfileEditorDialog(
                                 onClick = {
                                     val seeded = preset.createDraftProfile()
                                     draft = seeded
-                                    portText = seeded.port.toString()
+                                    portText = seeded.port?.toString().orEmpty()
                                     mtuText = seeded.mtu.toString()
                                     mruText = seeded.mru.toString()
                                     splitRoutesText = seeded.splitRoutes.joinToString("\n")
@@ -227,38 +229,25 @@ fun ProfileEditorDialog(
                         FilterChip(
                             selected = draft.protocol == protocol,
                             onClick = {
-                                draft = draft.copy(protocol = protocol, port = protocol.defaultPort)
-                                portText = protocol.defaultPort.toString()
+                                draft = draft.copy(protocol = protocol, port = null)
+                                portText = ""
                             },
                             label = { Text(protocol.displayName) },
                         )
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedTextField(
-                        value = draft.serverHost,
-                        onValueChange = { draft = draft.copy(serverHost = it) },
-                        label = { Text("Server Host / IP") },
-                        placeholder = { Text("vpn.example.com") },
-                        singleLine = true,
-                        modifier =
-                            Modifier
-                                .weight(2f)
-                                .testTag("profile_host_input"),
-                    )
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit) },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                OutlinedTextField(
+                    value = draft.serverHost,
+                    onValueChange = { draft = draft.copy(serverHost = it) },
+                    label = { Text("Server Host / IP") },
+                    placeholder = { Text("vpn.example.com or 203.0.113.10") },
+                    singleLine = true,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_host_input"),
+                )
 
                 OutlinedTextField(
                     value = draft.username,
@@ -457,6 +446,15 @@ fun ProfileEditorDialog(
                 }
 
                 if (showAdvanced) {
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { portText = it.filter(Char::isDigit) },
+                        label = { Text("Custom Port (optional)") },
+                        placeholder = { Text("Default (${draft.protocol.defaultPort})") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Text(
                         text = "Authentication Method",
                         style = MaterialTheme.typography.titleSmall,
@@ -545,7 +543,7 @@ fun ProfileEditorDialog(
                                 .distinct()
                         val finalized =
                             draft.copy(
-                                port = portText.toIntOrNull() ?: draft.protocol.defaultPort,
+                                port = portText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
                                 mtu = mtuText.toIntOrNull() ?: Profile.DEFAULT_MTU,
                                 mru = mruText.toIntOrNull() ?: Profile.DEFAULT_MRU,
                                 splitRoutes = parsedRoutes,

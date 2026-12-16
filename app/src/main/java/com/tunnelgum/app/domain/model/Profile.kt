@@ -7,7 +7,7 @@ data class Profile(
     val name: String,
     val protocol: VpnProtocol,
     val serverHost: String,
-    val port: Int = protocol.defaultPort,
+    val port: Int? = null,
     val username: String,
     val password: String = "",
     val ipsecPsk: String = "",
@@ -34,6 +34,11 @@ data class Profile(
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val updatedAtEpochMs: Long = System.currentTimeMillis(),
 ) {
+    val effectivePort: Int get() = port ?: protocol.defaultPort
+
+    val endpointDisplay: String
+        get() = port?.let { "$serverHost:$it" } ?: serverHost
+
     companion object {
         const val DEFAULT_MTU = 1400
         const val DEFAULT_MRU = 1400
@@ -83,7 +88,6 @@ enum class VendorPreset(
                     name = "MikroTik Office",
                     protocol = VpnProtocol.L2TP_IPSEC,
                     serverHost = "",
-                    port = 1701,
                     username = "",
                     authMethod = AuthMethod.MSCHAPV2,
                     mtu = 1400,
@@ -98,7 +102,6 @@ enum class VendorPreset(
                     name = "MikroTik SSTP",
                     protocol = VpnProtocol.SSTP,
                     serverHost = "",
-                    port = 443,
                     username = "",
                     authMethod = AuthMethod.MSCHAPV2,
                     sstpCertMode = SstpCertMode.ALLOW_SELF_SIGNED,
@@ -111,7 +114,6 @@ enum class VendorPreset(
                     name = "Office Gateway",
                     protocol = VpnProtocol.L2TP_IPSEC,
                     serverHost = "",
-                    port = 1701,
                     username = "",
                     authMethod = AuthMethod.MSCHAPV2,
                     mtu = 1400,
@@ -123,7 +125,6 @@ enum class VendorPreset(
                     name = "Home PPTP",
                     protocol = VpnProtocol.PPTP,
                     serverHost = "",
-                    port = 1723,
                     username = "",
                     authMethod = AuthMethod.MSCHAPV2,
                     pptpRequireMppe128 = true,
