@@ -1,0 +1,7 @@
+# Place cross-compiled ARM64 native VPN binaries here (see scripts/build-native-binaries.sh and docs/native-binaries.md):
+# - libpppd.so
+# - libxl2tpd.so
+# - libcharon.so
+# - libswanctl.so
+# - libsstpc.so
+# - libpptp.so

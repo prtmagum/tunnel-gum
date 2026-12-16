@@ -1,0 +1,30 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+app/schemas/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local machine config & signing
+local.properties
+*.jks
+*.keystore
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Native cross-compile build workspace & compiled blobs (built via scripts/build-native-binaries.sh)
+native-build/
+app/src/main/jniLibs/arm64-v8a/*.so
+
+# Local agent skills workspace
+.agents/
+skills-lock.json

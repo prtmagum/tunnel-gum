@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tunnel Gum</string>
+    <string name="notification_channel_name">Active Tunnel</string>
+    <string name="notification_channel_description">Keeps the active root VPN tunnel alive and displays live connection metrics.</string>
+</resources>

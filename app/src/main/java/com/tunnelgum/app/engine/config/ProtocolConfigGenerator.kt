@@ -1,0 +1,300 @@
+package com.tunnelgum.app.engine.config
+
+import com.tunnelgum.app.domain.model.AuthMethod
+import com.tunnelgum.app.domain.model.Profile
+import com.tunnelgum.app.domain.model.SstpCertMode
+import com.tunnelgum.app.domain.model.VpnProtocol
+import com.tunnelgum.app.engine.root.BinaryResolver.Companion.shellQuote
+
+data class GeneratedProtocolPlan(
+    val filesToWrite: Map<String, String>,
+    val launchSteps: List<DaemonLaunchStep>,
+)
+
+data class DaemonLaunchStep(
+    val name: String,
+    val command: String,
+    val pidFile: String,
+    val postStartDelayMs: Long = 0L,
+)
+
+object ProtocolConfigGenerator {
+    private data class PlanContext(
+        val profile: Profile,
+        val dir: String,
+        val pppOptionsPath: String,
+        val pppdPath: String,
+        val binaries: Map<String, String>,
+        val files: MutableMap<String, String> = linkedMapOf(),
+        val steps: MutableList<DaemonLaunchStep> = mutableListOf(),
+    )
+
+    fun generate(
+        profile: Profile,
+        runtimeDir: String,
+        binaries: Map<String, String>,
+    ): GeneratedProtocolPlan {
+        val dir = runtimeDir.trimEnd('/')
+        val pppdPath = requireNotNull(binaries["pppd"]) { "Missing pppd binary." }
+        val pppOptionsPath = "$dir/options.ppp"
+        val ctx =
+            PlanContext(
+                profile = profile,
+                dir = dir,
+                pppOptionsPath = pppOptionsPath,
+                pppdPath = pppdPath,
+                binaries = binaries,
+            )
+        ctx.files[pppOptionsPath] = buildPppOptions(profile, dir)
+
+        when (profile.protocol) {
+            VpnProtocol.L2TP -> appendL2tpSteps(ctx, withIpsec = false)
+            VpnProtocol.L2TP_IPSEC -> appendL2tpSteps(ctx, withIpsec = true)
+            VpnProtocol.SSTP -> appendSstpSteps(ctx)
+            VpnProtocol.PPTP -> appendPptpSteps(ctx)
+        }
+
+        return GeneratedProtocolPlan(
+            filesToWrite = ctx.files,
+            launchSteps = ctx.steps,
+        )
+    }
+
+    private fun appendL2tpSteps(
+        ctx: PlanContext,
+        withIpsec: Boolean,
+    ) {
+        val xl2tpdPath = requireNotNull(ctx.binaries["xl2tpd"]) { "Missing xl2tpd binary." }
+        val xl2tpdConfPath = "${ctx.dir}/xl2tpd.conf"
+        val controlPath = "${ctx.dir}/l2tp-control"
+
+        if (withIpsec) {
+            val charonPath = requireNotNull(ctx.binaries["charon"]) { "Missing strongSwan charon binary." }
+            val swanctlPath = requireNotNull(ctx.binaries["swanctl"]) { "Missing strongSwan swanctl binary." }
+            val swanctlConfPath = "${ctx.dir}/swanctl.conf"
+            ctx.files[swanctlConfPath] = buildSwanctlConfig(ctx.profile)
+            ctx.steps +=
+                DaemonLaunchStep(
+                    name = "charon",
+                    command = "${shellQuote(charonPath)} --use-syslog=no",
+                    pidFile = "${ctx.dir}/charon.pid",
+                    postStartDelayMs = 1_200L,
+                )
+            ctx.steps +=
+                DaemonLaunchStep(
+                    name = "swanctl-load",
+                    command =
+                        "${shellQuote(swanctlPath)} --load-all --file ${shellQuote(swanctlConfPath)} && " +
+                            "${shellQuote(swanctlPath)} --initiate --child l2tp-transport",
+                    pidFile = "",
+                    postStartDelayMs = 1_000L,
+                )
+        }
+
+        ctx.files[xl2tpdConfPath] = buildXl2tpdConfig(ctx.profile, ctx.pppOptionsPath, ctx.pppdPath)
+        ctx.steps +=
+            DaemonLaunchStep(
+                name = "xl2tpd",
+                command =
+                    "${shellQuote(xl2tpdPath)} -D -c ${shellQuote(xl2tpdConfPath)} " +
+                        "-C ${shellQuote(controlPath)} -p ${shellQuote("${ctx.dir}/xl2tpd.pid")}",
+                pidFile = "${ctx.dir}/xl2tpd.pid",
+                postStartDelayMs = 800L,
+            )
+        ctx.steps +=
+            DaemonLaunchStep(
+                name = "xl2tpd-dial",
+                command = "echo 'c tunnelgum' > ${shellQuote(controlPath)}",
+                pidFile = "",
+            )
+    }
+
+    private fun appendSstpSteps(ctx: PlanContext) {
+        val sstpcPath = requireNotNull(ctx.binaries["sstpc"]) { "Missing sstpc binary." }
+        val certFlags =
+            buildList {
+                when (ctx.profile.sstpCertMode) {
+                    SstpCertMode.SYSTEM_CA -> Unit
+                    SstpCertMode.CUSTOM_CA -> {
+                        val caPath = "${ctx.dir}/sstp-ca.pem"
+                        ctx.files[caPath] = ctx.profile.sstpCustomCaPem
+                        add("--ca-cert ${shellQuote(caPath)}")
+                    }
+                    SstpCertMode.ALLOW_SELF_SIGNED -> add("--cert-warn")
+                }
+            }.joinToString(" ")
+        val endpoint = "${ctx.profile.serverHost}:${ctx.profile.port}"
+        val cmd =
+            buildString {
+                append(shellQuote(sstpcPath))
+                append(" --log-stderr --log-level 2 --save-server-route ")
+                if (certFlags.isNotEmpty()) {
+                    append(certFlags)
+                    append(' ')
+                }
+                append("--user ")
+                append(shellQuote(ctx.profile.username))
+                append(" --password ")
+                append(shellQuote(ctx.profile.password))
+                append(' ')
+                append(shellQuote(endpoint))
+                append(" file ")
+                append(shellQuote(ctx.pppOptionsPath))
+            }
+        ctx.steps +=
+            DaemonLaunchStep(
+                name = "sstpc",
+                command = cmd,
+                pidFile = "${ctx.dir}/sstpc.pid",
+            )
+    }
+
+    private fun appendPptpSteps(ctx: PlanContext) {
+        val pptpPath = requireNotNull(ctx.binaries["pptp"]) { "Missing pptp binary." }
+        val ptyArg = "${shellQuote(pptpPath)} ${shellQuote(ctx.profile.serverHost)} --nolaunchpppd"
+        val cmd =
+            "${shellQuote(ctx.pppdPath)} nodetach pty ${shellQuote(ptyArg)} " +
+                "file ${shellQuote(ctx.pppOptionsPath)}"
+        ctx.steps +=
+            DaemonLaunchStep(
+                name = "pptp",
+                command = cmd,
+                pidFile = "${ctx.dir}/pptp.pid",
+            )
+    }
+
+    fun buildPppOptions(
+        profile: Profile,
+        runtimeDir: String,
+    ): String =
+        buildString {
+            appendLine("ipparam tunnelgum")
+            appendLine("noauth")
+            appendLine("noipdefault")
+            appendLine("nodefaultroute")
+            appendLine("nobsdcomp")
+            appendLine("nodeflate")
+            appendLine("novj")
+            appendLine("mtu ${profile.mtu}")
+            appendLine("mru ${profile.mru}")
+            appendLine("lcp-echo-interval ${profile.lcpEchoIntervalSec}")
+            appendLine("lcp-echo-failure ${profile.lcpEchoFailureCount}")
+            appendLine("name ${quotePppValue(profile.username)}")
+            appendLine("password ${quotePppValue(profile.password)}")
+            if (profile.useServerDns) {
+                appendLine("usepeerdns")
+            }
+            when (profile.authMethod) {
+                AuthMethod.AUTO -> Unit
+                AuthMethod.MSCHAPV2 -> {
+                    appendLine("refuse-pap")
+                    appendLine("refuse-chap")
+                    appendLine("refuse-mschap")
+                    appendLine("require-mschap-v2")
+                }
+                AuthMethod.CHAP -> {
+                    appendLine("refuse-pap")
+                    appendLine("require-chap")
+                }
+                AuthMethod.PAP -> {
+                    appendLine("refuse-chap")
+                    appendLine("refuse-mschap")
+                    appendLine("refuse-mschap-v2")
+                    appendLine("require-pap")
+                }
+            }
+            if (profile.protocol == VpnProtocol.PPTP && profile.pptpRequireMppe128) {
+                appendLine("require-mppe-128")
+                if (profile.pptpMppeStateless) {
+                    appendLine("mppe-stateless")
+                }
+            }
+            appendLine("logfile ${runtimeDir.trimEnd('/')}/pppd.log")
+        }
+
+    fun buildXl2tpdConfig(
+        profile: Profile,
+        pppOptionsPath: String,
+        pppdPath: String,
+    ): String =
+        buildString {
+            appendLine("[global]")
+            appendLine("port = 0")
+            appendLine("access control = no")
+            appendLine()
+            appendLine("[lac tunnelgum]")
+            appendLine("lns = ${profile.serverHost}:${profile.port}")
+            appendLine("ppp debug = yes")
+            appendLine("pppoptfile = $pppOptionsPath")
+            appendLine("ppp = $pppdPath")
+            appendLine("length bit = yes")
+            appendLine("autodial = no")
+            appendLine("redial = no")
+        }
+
+    fun buildSwanctlConfig(profile: Profile): String {
+        val proposals = profile.ipsecProposal.trim().ifEmpty { Profile.DEFAULT_IPSEC_PROPOSAL }
+        val localIdLine =
+            profile.ipsecIdentifier.trim().takeIf { it.isNotEmpty() }
+                ?.let { "            id = \"$it\"\n" }
+                ?: ""
+        return buildString {
+            appendLine("connections {")
+            appendLine("    tunnelgum-l2tp {")
+            appendLine("        version = 1")
+            appendLine("        remote_addrs = ${profile.serverHost}")
+            appendLine("        proposals = $proposals")
+            appendLine("        encap = yes")
+            appendLine("        local {")
+            appendLine("            auth = psk")
+            append(localIdLine)
+            appendLine("        }")
+            appendLine("        remote {")
+            appendLine("            auth = psk")
+            appendLine("        }")
+            appendLine("        children {")
+            appendLine("            l2tp-transport {")
+            appendLine("                mode = transport")
+            appendLine("                local_ts = dynamic[udp/0]")
+            appendLine("                remote_ts = dynamic[udp/${profile.port}]")
+            appendLine("                esp_proposals = $proposals")
+            appendLine("            }")
+            appendLine("        }")
+            appendLine("    }")
+            appendLine("}")
+            appendLine()
+            appendLine("secrets {")
+            appendLine("    ike-tunnelgum {")
+            appendLine("        secret = \"${escapeDoubleQuoted(profile.ipsecPsk)}\"")
+            appendLine("    }")
+            appendLine("}")
+        }
+    }
+
+    private fun quotePppValue(value: String): String = "\"${escapeDoubleQuoted(value)}\""
+
+    private fun escapeDoubleQuoted(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+object SecretRedactor {
+    private val keyValuePattern =
+        Regex(
+            """(?i)(password|secret|psk|--password)\s*([=:\s])\s*("[^"]*"|'[^']*'|\S+)""",
+        )
+
+    fun redact(
+        line: String,
+        knownSecrets: Collection<String> = emptyList(),
+    ): String {
+        var sanitized = line
+        knownSecrets
+            .filter { it.length >= 3 }
+            .sortedByDescending { it.length }
+            .forEach { secret ->
+                sanitized = sanitized.replace(secret, "[REDACTED]")
+            }
+        return keyValuePattern.replace(sanitized) { match ->
+            "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]"
+        }
+    }
+}
