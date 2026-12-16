@@ -144,7 +144,6 @@ class TunnelController(
                 protocol = profile.protocol,
                 stage = "Checking root and binaries",
             )
-        onForegroundServiceToggle(true)
 
         if (!rootShell.isRootGranted()) {
             failConnection(profile, "Root access denied. Grant superuser permission in KernelSU/BakaSU.")
@@ -156,6 +155,9 @@ class TunnelController(
         if (resolvedBinaries == null) {
             return@withLock
         }
+
+        // Only start the Foreground Service after root and native binaries are verified.
+        onForegroundServiceToggle(true)
 
         val serverEndpointIp = resolveHostToIp(profile.serverHost)
         logBuffer.append(

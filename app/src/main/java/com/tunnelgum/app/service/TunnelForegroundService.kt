@@ -27,10 +27,13 @@ class TunnelForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var isForegroundPromoted = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        val container = (application as TunnelGumApplication).container
+        promoteToForeground(buildNotification(container.tunnelController.tunnelState.value))
         registerNetworkHandoverCallback()
         observeTunnelState()
     }
@@ -41,25 +44,31 @@ class TunnelForegroundService : Service() {
         startId: Int,
     ): Int {
         val container = (application as TunnelGumApplication).container
-        if (intent?.action == ACTION_DISCONNECT) {
-            container.tunnelController.disconnect("Disconnected from notification")
-            stopSelf()
+        // Always guarantee startForeground() before any possible stopSelf() to satisfy Android 12-16 FGS rules.
+        promoteToForeground(buildNotification(container.tunnelController.tunnelState.value))
+
+        when (intent?.action) {
+            ACTION_DISCONNECT -> {
+                container.tunnelController.disconnect("Disconnected from notification")
+                stopGracefully()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP -> {
+                stopGracefully()
+                return START_NOT_STICKY
+            }
+        }
+
+        if (shouldStopForState(container.tunnelController.tunnelState.value)) {
+            stopGracefully()
             return START_NOT_STICKY
         }
-        val notification = buildNotification(container.tunnelController.tunnelState.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         networkCallback?.let { cb ->
             runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }
@@ -69,14 +78,36 @@ class TunnelForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun promoteToForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        isForegroundPromoted = true
+    }
+
+    private fun stopGracefully() {
+        if (isForegroundPromoted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf()
+    }
+
+    private fun shouldStopForState(state: TunnelState): Boolean =
+        state is TunnelState.Disconnected || (state is TunnelState.Error && !state.killSwitchHolding)
+
     private fun observeTunnelState() {
         val container = (application as TunnelGumApplication).container
         val manager = getSystemService(NotificationManager::class.java)
         serviceScope.launch {
             container.tunnelController.tunnelState.collect { state ->
-                if (state is TunnelState.Disconnected) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                if (shouldStopForState(state)) {
+                    stopGracefully()
                 } else {
                     manager.notify(NOTIFICATION_ID, buildNotification(state))
                 }
@@ -164,16 +195,24 @@ class TunnelForegroundService : Service() {
         private const val CHANNEL_ID = "tunnel_gum_active_tunnel"
         private const val NOTIFICATION_ID = 1042
         private const val ACTION_DISCONNECT = "com.tunnelgum.app.action.DISCONNECT"
+        private const val ACTION_STOP = "com.tunnelgum.app.action.STOP"
+
+        @Volatile
+        private var isRunning = false
 
         fun setRunning(
             context: Context,
             active: Boolean,
         ) {
-            val intent = Intent(context, TunnelForegroundService::class.java)
             if (active) {
+                isRunning = true
+                val intent = Intent(context, TunnelForegroundService::class.java)
                 context.startForegroundService(intent)
-            } else {
-                context.stopService(intent)
+            } else if (isRunning) {
+                // Deliver ACTION_STOP instead of stopService() so any queued startForegroundService()
+                // still runs onStartCommand -> startForeground() before stopping cleanly.
+                val stopIntent = Intent(context, TunnelForegroundService::class.java).apply { action = ACTION_STOP }
+                runCatching { context.startService(stopIntent) }
             }
         }
     }

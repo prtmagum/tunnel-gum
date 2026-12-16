@@ -1,0 +1,77 @@
+package com.tunnelgum.app
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.tunnelgum.app.data.crypto.CryptoEngine
+import com.tunnelgum.app.di.AppContainer
+import com.tunnelgum.app.domain.model.Profile
+import com.tunnelgum.app.domain.model.TunnelState
+import com.tunnelgum.app.domain.model.VpnProtocol
+import com.tunnelgum.app.engine.root.ShellResult
+import com.tunnelgum.app.engine.tunnel.TunnelController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+private class PassThroughCrypto : CryptoEngine {
+    override fun encrypt(plaintext: String): String = plaintext
+
+    override fun decrypt(ciphertext: String): String = ciphertext
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class TunnelControllerLifecycleTest {
+    @Test
+    fun missingBinariesDoesNotStartForegroundServiceAndTransitionsToError() =
+        runTest {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val fakeShell = FakeRootShell(rootGranted = true) { ShellResult(1) }
+            val container =
+                AppContainer(
+                    context = context,
+                    rootShellOverride = fakeShell,
+                    cryptoEngineOverride = PassThroughCrypto(),
+                    inMemoryDb = true,
+                )
+            val fgsEvents = mutableListOf<Boolean>()
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val controller =
+                TunnelController(
+                    runtimeDir = container.runtimeDir,
+                    rootShell = fakeShell,
+                    binaryResolver = container.binaryResolver,
+                    profileRepository = container.profileRepository,
+                    settingsStore = container.settingsStore,
+                    scope = CoroutineScope(dispatcher),
+                    onForegroundServiceToggle = { active -> fgsEvents += active },
+                )
+
+            val profile =
+                Profile(
+                    name = "Test SSTP",
+                    protocol = VpnProtocol.SSTP,
+                    serverHost = "203.0.113.10",
+                    username = "user",
+                    password = "pw",
+                )
+            controller.connect(profile)
+            advanceUntilIdle()
+
+            assertFalse("FGS must not be started when binaries are missing", fgsEvents.any { it })
+            val state = controller.tunnelState.value
+            assertTrue("Expected Error state but got $state", state is TunnelState.Error)
+            assertTrue((state as TunnelState.Error).message.contains("Missing native binaries"))
+
+            container.database.close()
+        }
+}
