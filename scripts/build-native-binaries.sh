@@ -4,6 +4,7 @@ set -euo pipefail
 # Reproducible ARM64 (aarch64-linux-android) cross-compilation pipeline for Tunnel Gum's
 # native VPN daemons: pppd, xl2tpd, strongSwan (charon + swanctl), sstpc, and pptp.
 #
+# Tested with Android NDK r27c (27.2.12479018) on Linux x86_64 -> Android API 31+ arm64-v8a.
 # Output artifacts are named lib<binary>.so inside app/src/main/jniLibs/arm64-v8a/
 # so Android extracts them into executable nativeLibraryDir (useLegacyPackaging = true).
 
@@ -16,40 +17,75 @@ OUT_DIR="${ROOT_DIR}/app/src/main/jniLibs/arm64-v8a"
 
 if [[ -z "${NDK_HOME}" || ! -d "${NDK_HOME}/toolchains/llvm/prebuilt" ]]; then
   echo "ERROR: ANDROID_NDK_HOME is not set or invalid."
-  echo "Install Android NDK (r26d+ recommended) via sdkmanager:"
+  echo "Install Android NDK (r27c recommended) via sdkmanager:"
   echo "  sdkmanager \"ndk;27.2.12479018\""
   echo "Then re-run:"
   echo "  ANDROID_NDK_HOME=\$HOME/Android/Sdk/ndk/27.2.12479018 ./scripts/build-native-binaries.sh"
   exit 1
 fi
 
+export ANDROID_NDK_HOME="${NDK_HOME}"
+export ANDROID_NDK_ROOT="${NDK_HOME}"
+
 HOST_TAG="$(ls "${NDK_HOME}/toolchains/llvm/prebuilt" | head -n 1)"
 TOOLCHAIN="${NDK_HOME}/toolchains/llvm/prebuilt/${HOST_TAG}"
+export PATH="${TOOLCHAIN}/bin:${PATH}"
 TARGET="aarch64-linux-android"
 
-export CC="${TOOLCHAIN}/bin/${TARGET}${API_LEVEL}-clang"
-export CXX="${TOOLCHAIN}/bin/${TARGET}${API_LEVEL}-clang++"
-export AR="${TOOLCHAIN}/bin/llvm-ar"
-export RANLIB="${TOOLCHAIN}/bin/llvm-ranlib"
-export STRIP="${TOOLCHAIN}/bin/llvm-strip"
-export LD="${TOOLCHAIN}/bin/ld.lld"
+export CC="${TARGET}${API_LEVEL}-clang"
+export CXX="${TARGET}${API_LEVEL}-clang++"
+export AR="llvm-ar"
+export RANLIB="llvm-ranlib"
+export STRIP="llvm-strip"
+export LD="ld.lld"
 export PKG_CONFIG_PATH="${STAGE_DIR}/lib/pkgconfig"
-export CFLAGS="-O2 -fPIE -I${STAGE_DIR}/include"
-export LDFLAGS="-pie -L${STAGE_DIR}/lib"
 
 mkdir -p "${BUILD_DIR}/src" "${STAGE_DIR}" "${OUT_DIR}"
 
-echo "==> Toolchain: ${CC}"
+# Android Bionic compatibility shim for legacy POSIX macros used by xl2tpd, pptp, pppd, sstpc
+cat > "${BUILD_DIR}/android_compat.h" << 'EOF'
+#ifndef TUNNELGUM_ANDROID_COMPAT_H
+#define TUNNELGUM_ANDROID_COMPAT_H
+#include <string.h>
+#include <strings.h>
+#include <sys/select.h>
+#ifndef bzero
+#define bzero(b, len) (memset((b), '\0', (len)), (void)0)
+#endif
+#ifndef bcopy
+#define bcopy(s, d, n) (memmove((d), (s), (n)), (void)0)
+#endif
+#ifndef bcmp
+#define bcmp(a, b, n) memcmp((a), (b), (n))
+#endif
+#ifndef index
+#define index(s, c) strchr((s), (c))
+#endif
+#ifndef rindex
+#define rindex(s, c) strrchr((s), (c))
+#endif
+#ifndef _PATH_LOG
+#define _PATH_LOG "/dev/log"
+#endif
+#ifndef _PATH_TMP
+#define _PATH_TMP "/data/local/tmp"
+#endif
+#endif
+EOF
+
+COMPAT_CFLAGS="-O2 -fPIE -I${STAGE_DIR}/include -include ${BUILD_DIR}/android_compat.h"
+BASE_CFLAGS="-O2 -fPIE -I${STAGE_DIR}/include"
+BASE_LDFLAGS="-pie -L${STAGE_DIR}/lib"
+
+echo "==> Toolchain: ${TOOLCHAIN}/bin/${CC}"
 echo "==> Stage dir: ${STAGE_DIR}"
 echo "==> Output dir: ${OUT_DIR}"
 
-# Pinned upstream release versions
 OPENSSL_VER="3.3.2"
 LIBEVENT_VER="2.1.12-stable"
 PPP_VER="2.5.1"
 XL2TPD_VER="1.3.18"
 STRONGSWAN_VER="5.9.14"
-SSTP_CLIENT_VER="1.0.20"
 PPTP_VER="1.10.0"
 
 fetch_tarball() {
@@ -63,31 +99,51 @@ fetch_tarball() {
   fi
 }
 
-echo "==> Step 1/7: OpenSSL ${OPENSSL_VER} (static dependency for pppd/strongSwan/sstpc)"
+echo "==> Step 1/7: OpenSSL ${OPENSSL_VER} (static dependency for strongSwan & sstpc)"
 fetch_tarball "openssl" "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz"
 (
   cd "${BUILD_DIR}/src/openssl"
-  PATH="${TOOLCHAIN}/bin:${PATH}" ./Configure android-arm64 -D__ANDROID_API__="${API_LEVEL}" \
+  ./Configure android-arm64 -D__ANDROID_API__="${API_LEVEL}" \
     no-shared no-tests --prefix="${STAGE_DIR}"
-  make -j"$(nproc)"
-  make install_sw
+  make -j"$(nproc)" build_libs
+  make install_dev
 )
 
 echo "==> Step 2/7: libevent ${LIBEVENT_VER} (static dependency for sstpc)"
 fetch_tarball "libevent" "https://github.com/libevent/libevent/releases/download/release-${LIBEVENT_VER}/libevent-${LIBEVENT_VER}.tar.gz"
 (
   cd "${BUILD_DIR}/src/libevent"
-  ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" --disable-shared --enable-static --disable-samples
+  CFLAGS="${BASE_CFLAGS}" LDFLAGS="-L${STAGE_DIR}/lib" \
+    ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" \
+    --disable-shared --enable-static --disable-samples --disable-libevent-regress --disable-openssl
   make -j"$(nproc)"
   make install
 )
 
-echo "==> Step 3/7: pppd ${PPP_VER}"
-fetch_tarball "ppp" "https://github.com/ppp-project/ppp/releases/download/ppp-${PPP_VER}/ppp-${PPP_VER}.tar.gz"
+echo "==> Step 3/7: pppd ${PPP_VER} (built-in MS-CHAPv2/MPPE crypto)"
+fetch_tarball "ppp" "https://download.samba.org/pub/ppp/ppp-${PPP_VER}.tar.gz"
+python3 - "${BUILD_DIR}/src/ppp/pppd/sys-linux.c" "${BUILD_DIR}/src/ppp/pppd/crypto.c" << 'PYEOF'
+import sys
+p1, p2 = sys.argv[1], sys.argv[2]
+text = open(p1).read()
+if "TUNNELGUM_ANDROID_IN6_IFREQ" not in text:
+    old = "struct in6_ifreq {\n    struct in6_addr ifr6_addr;\n    __u32 ifr6_prefixlen;\n    unsigned int ifr6_ifindex;\n};"
+    new = "#ifndef __ANDROID__ /* TUNNELGUM_ANDROID_IN6_IFREQ */\n" + old + "\n#endif"
+    open(p1, "w").write(text.replace(old, new, 1))
+c2 = open(p2).read()
+old2 = "#if OPENSSL_VERSION_NUMBER < 0x10100000L"
+new2 = "#if defined(OPENSSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER < 0x10100000L"
+if old2 in c2:
+    open(p2, "w").write(c2.replace(old2, new2, 1))
+PYEOF
 (
   cd "${BUILD_DIR}/src/ppp"
-  ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" --with-openssl="${STAGE_DIR}" --disable-systemd
-  make -j"$(nproc)"
+  ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" \
+    --without-openssl \
+    --disable-systemd --disable-multilink --disable-cbcp --disable-eaptls --disable-peap \
+    --with-runtime-dir=/data/local/tmp --with-logfile-dir=/data/local/tmp \
+    CFLAGS="${COMPAT_CFLAGS}" LDFLAGS="${BASE_LDFLAGS}"
+  make -j"$(nproc)" -C pppd pppd
   cp pppd/pppd "${OUT_DIR}/libpppd.so"
 )
 
@@ -95,48 +151,61 @@ echo "==> Step 4/7: xl2tpd ${XL2TPD_VER}"
 fetch_tarball "xl2tpd" "https://github.com/xelerance/xl2tpd/archive/refs/tags/v${XL2TPD_VER}.tar.gz"
 (
   cd "${BUILD_DIR}/src/xl2tpd"
-  make CC="${CC}" CFLAGS="${CFLAGS} -DLINUX -DUSE_KERNEL" LDFLAGS="${LDFLAGS}" xl2tpd
+  make clean >/dev/null 2>&1 || true
+  make CC="${CC}" CFLAGS="${COMPAT_CFLAGS} -DLINUX -DUSE_KERNEL -DTRUST_PPPD_TO_DIE" LDFLAGS="${BASE_LDFLAGS}" xl2tpd
   cp xl2tpd "${OUT_DIR}/libxl2tpd.so"
 )
 
 echo "==> Step 5/7: strongSwan ${STRONGSWAN_VER} (charon + swanctl with IKEv1/PSK)"
 fetch_tarball "strongswan" "https://download.strongswan.org/strongswan-${STRONGSWAN_VER}.tar.gz"
+printf '#include_next <linux/udp.h>\n' > "${BUILD_DIR}/src/strongswan/src/include/linux/udp.h"
 (
   cd "${BUILD_DIR}/src/strongswan"
   ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" \
+    --with-piddir=/data/local/tmp \
     --enable-monolithic --disable-shared --enable-static \
-    --enable-ikev1 --enable-openssl --enable-vici --enable-swanctl \
+    --enable-ikev1 --enable-ikev2 --enable-openssl --enable-vici --enable-swanctl \
     --enable-kernel-netlink --enable-socket-default \
-    --disable-gmp --disable-stroke --disable-scripts
+    --enable-nonce --enable-random --enable-pem --enable-pkcs1 --enable-x509 --enable-pubkey --enable-constraints --enable-revocation \
+    --disable-gmp --disable-stroke --disable-scripts --disable-pki --disable-updown --disable-resolve \
+    CFLAGS="${BASE_CFLAGS}" LDFLAGS="${BASE_LDFLAGS}" LIBS="-lcrypto"
   make -j"$(nproc)"
   cp src/charon/charon "${OUT_DIR}/libcharon.so"
   cp src/swanctl/swanctl "${OUT_DIR}/libswanctl.so"
 )
 
-echo "==> Step 6/7: sstp-client ${SSTP_CLIENT_VER}"
-fetch_tarball "sstp-client" "https://downloads.sourceforge.net/project/sstp-client/sstp-client/sstp-client-${SSTP_CLIENT_VER}.tar.gz"
+echo "==> Step 6/7: sstp-client (Android system CA path)"
+fetch_tarball "sstp-client" "https://gitlab.com/sstp-project/sstp-client/-/archive/master/sstp-client-master.tar.gz"
 (
   cd "${BUILD_DIR}/src/sstp-client"
+  if [[ ! -f configure ]]; then
+    autoreconf -fi
+  fi
   ./configure --host="${TARGET}" --prefix="${STAGE_DIR}" \
-    --disable-shared --enable-static --with-runtime-dir=/data/local/tmp
-  make -j"$(nproc)"
-  cp src/sstpc/sstpc "${OUT_DIR}/libsstpc.so"
+    --disable-shared --enable-static --disable-ppp-plugin \
+    --with-runtime-dir=/data/local/tmp \
+    --with-system-ca-path=/system/etc/security/cacerts \
+    CFLAGS="${COMPAT_CFLAGS}" LDFLAGS="${BASE_LDFLAGS}" LIBS="-levent -lssl -lcrypto"
+  make -j"$(nproc)" -C src/libsstp-log
+  make -j"$(nproc)" -C src/libsstp-compat
+  make -j"$(nproc)" -C src/libsstp-api
+  make -j"$(nproc)" -C src sstpc
+  cp src/sstpc "${OUT_DIR}/libsstpc.so"
 )
 
 echo "==> Step 7/7: pptpclient ${PPTP_VER}"
 fetch_tarball "pptp" "https://downloads.sourceforge.net/project/pptpclient/pptp/pptp-${PPTP_VER}/pptp-${PPTP_VER}.tar.gz"
 (
   cd "${BUILD_DIR}/src/pptp"
-  make CC="${CC}" CFLAGS="${CFLAGS}" LDFLAGS="${LDFLAGS}" pptp
+  make clean >/dev/null 2>&1 || true
+  make CC="${CC}" CFLAGS="${COMPAT_CFLAGS} -Wall" LDFLAGS="${BASE_LDFLAGS}" LIBS="" pptp
   cp pptp "${OUT_DIR}/libpptp.so"
 )
 
 echo "==> Stripping ARM64 binaries..."
 for bin in libpppd.so libxl2tpd.so libcharon.so libswanctl.so libsstpc.so libpptp.so; do
-  if [[ -f "${OUT_DIR}/${bin}" ]]; then
-    "${STRIP}" "${OUT_DIR}/${bin}"
-  fi
+  "${STRIP}" "${OUT_DIR}/${bin}"
 done
 
 echo "==> Done! Bundled binaries in ${OUT_DIR}:"
-ls -lh "${OUT_DIR}"
+ls -lh "${OUT_DIR}"/*.so

@@ -71,12 +71,17 @@ object ProtocolConfigGenerator {
         if (withIpsec) {
             val charonPath = requireNotNull(ctx.binaries["charon"]) { "Missing strongSwan charon binary." }
             val swanctlPath = requireNotNull(ctx.binaries["swanctl"]) { "Missing strongSwan swanctl binary." }
+            val strongswanConfPath = "${ctx.dir}/strongswan.conf"
+            val viciSocketPath = "${ctx.dir}/charon.vici"
             val swanctlConfPath = "${ctx.dir}/swanctl.conf"
+            ctx.files[strongswanConfPath] = buildStrongswanConfig(viciSocketPath)
             ctx.files[swanctlConfPath] = buildSwanctlConfig(ctx.profile)
+            val envPrefix = "STRONGSWAN_CONF=${shellQuote(strongswanConfPath)}"
+            val viciUri = "unix://$viciSocketPath"
             ctx.steps +=
                 DaemonLaunchStep(
                     name = "charon",
-                    command = "${shellQuote(charonPath)} --use-syslog=no",
+                    command = "$envPrefix ${shellQuote(charonPath)} --use-syslog=no",
                     pidFile = "${ctx.dir}/charon.pid",
                     postStartDelayMs = 1_200L,
                 )
@@ -84,8 +89,10 @@ object ProtocolConfigGenerator {
                 DaemonLaunchStep(
                     name = "swanctl-load",
                     command =
-                        "${shellQuote(swanctlPath)} --load-all --file ${shellQuote(swanctlConfPath)} && " +
-                            "${shellQuote(swanctlPath)} --initiate --child l2tp-transport",
+                        "$envPrefix ${shellQuote(swanctlPath)} --uri ${shellQuote(viciUri)} " +
+                            "--load-all --file ${shellQuote(swanctlConfPath)} && " +
+                            "$envPrefix ${shellQuote(swanctlPath)} --uri ${shellQuote(viciUri)} " +
+                            "--initiate --child l2tp-transport",
                     pidFile = "",
                     postStartDelayMs = 1_000L,
                 )
@@ -230,6 +237,19 @@ object ProtocolConfigGenerator {
             appendLine("length bit = yes")
             appendLine("autodial = no")
             appendLine("redial = no")
+        }
+
+    fun buildStrongswanConfig(viciSocketPath: String): String =
+        buildString {
+            appendLine("charon {")
+            appendLine("    install_routes = no")
+            appendLine("    install_virtual_ip = no")
+            appendLine("    plugins {")
+            appendLine("        vici {")
+            appendLine("            socket = unix://$viciSocketPath")
+            appendLine("        }")
+            appendLine("    }")
+            appendLine("}")
         }
 
     fun buildSwanctlConfig(profile: Profile): String {
