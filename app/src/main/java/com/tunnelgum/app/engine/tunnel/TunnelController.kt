@@ -574,7 +574,8 @@ private suspend fun writeRuntimeFiles(
     rootShell.exec("mkdir -p $dirQuoted && chmod 700 $dirQuoted")
     files.forEach { (path, content) ->
         val encoded = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
-        rootShell.exec("echo '$encoded' | base64 -d > ${shellQuote(path)} && chmod 600 ${shellQuote(path)}")
+        val mode = if (path.endsWith(".sh")) "700" else "600"
+        rootShell.exec("echo '$encoded' | base64 -d > ${shellQuote(path)} && chmod $mode ${shellQuote(path)}")
     }
 }
 

@@ -45,7 +45,9 @@ object ProtocolConfigGenerator {
                 pppdPath = pppdPath,
                 binaries = binaries,
             )
-        ctx.files[pppOptionsPath] = buildPppOptions(profile, dir)
+        val ipUpPath = "$dir/ip-up.sh"
+        ctx.files[ipUpPath] = buildIpUpScript(dir)
+        ctx.files[pppOptionsPath] = buildPppOptions(profile, ipUpPath)
 
         when (profile.protocol) {
             VpnProtocol.L2TP -> appendL2tpSteps(ctx, withIpsec = false)
@@ -104,13 +106,16 @@ object ProtocolConfigGenerator {
                 )
         }
 
+        val pppol2tpPluginPath = "${ctx.pppdPath.substringBeforeLast('/')}/libpppol2tp.so"
         ctx.files[xl2tpdConfPath] = buildXl2tpdConfig(ctx.profile, ctx.pppOptionsPath)
         ctx.steps +=
             DaemonLaunchStep(
                 name = "xl2tpd",
                 command =
                     "rm -f ${shellQuote(controlPath)}; " +
-                        "PPPD_PATH=${shellQuote(ctx.pppdPath)} ${shellQuote(xl2tpdPath)} -D " +
+                        "PPPD_PATH=${shellQuote(ctx.pppdPath)} " +
+                        "PPPOL2TP_PLUGIN_PATH=${shellQuote(pppol2tpPluginPath)} " +
+                        "${shellQuote(xl2tpdPath)} -D " +
                         "-c ${shellQuote(xl2tpdConfPath)} -C ${shellQuote(controlPath)} " +
                         "-p ${shellQuote("${ctx.dir}/xl2tpd.pid")}",
                 pidFile = "${ctx.dir}/xl2tpd.pid",
@@ -185,11 +190,17 @@ object ProtocolConfigGenerator {
 
     fun buildPppOptions(
         profile: Profile,
-        runtimeDir: String,
+        ipUpScriptPath: String? = null,
     ): String =
         buildString {
             appendLine("ipparam tunnelgum")
             appendLine("noauth")
+            appendLine("nolock")
+            appendLine("noipv6")
+            appendLine("noresolvconf")
+            if (!ipUpScriptPath.isNullOrBlank()) {
+                appendLine("ip-up-script $ipUpScriptPath")
+            }
             appendLine("noipdefault")
             appendLine("nodefaultroute")
             appendLine("nobsdcomp")
@@ -210,17 +221,17 @@ object ProtocolConfigGenerator {
                     appendLine("refuse-pap")
                     appendLine("refuse-chap")
                     appendLine("refuse-mschap")
-                    appendLine("require-mschap-v2")
+                    appendLine("refuse-eap")
                 }
                 AuthMethod.CHAP -> {
                     appendLine("refuse-pap")
-                    appendLine("require-chap")
+                    appendLine("refuse-eap")
                 }
                 AuthMethod.PAP -> {
                     appendLine("refuse-chap")
                     appendLine("refuse-mschap")
                     appendLine("refuse-mschap-v2")
-                    appendLine("require-pap")
+                    appendLine("refuse-eap")
                 }
             }
             if (profile.protocol == VpnProtocol.PPTP && profile.pptpRequireMppe128) {
@@ -229,7 +240,8 @@ object ProtocolConfigGenerator {
                     appendLine("mppe-stateless")
                 }
             }
-            appendLine("logfile ${runtimeDir.trimEnd('/')}/pppd.log")
+            appendLine("debug")
+            appendLine("logfd 2")
         }
 
     fun buildXl2tpdConfig(
@@ -240,7 +252,7 @@ object ProtocolConfigGenerator {
             appendLine("[global]")
             appendLine("port = 0")
             appendLine("access control = no")
-            appendLine("force userspace = yes")
+            appendLine("debug state = yes")
             appendLine()
             appendLine("[lac tunnelgum]")
             appendLine("lns = ${profile.endpointDisplay}")
@@ -302,6 +314,16 @@ object ProtocolConfigGenerator {
             appendLine("}")
         }
     }
+
+    private fun buildIpUpScript(runtimeDir: String): String =
+        buildString {
+            appendLine("#!/system/bin/sh")
+            appendLine("RESOLV=${shellQuote("${runtimeDir.trimEnd('/')}/resolv.conf")}")
+            appendLine(": > \"\$RESOLV\"")
+            appendLine("[ -n \"\$DNS1\" ] && echo \"nameserver \$DNS1\" >> \"\$RESOLV\"")
+            appendLine("[ -n \"\$DNS2\" ] && echo \"nameserver \$DNS2\" >> \"\$RESOLV\"")
+            appendLine("exit 0")
+        }
 
     private fun quotePppValue(value: String): String = "\"${escapeDoubleQuoted(value)}\""
 

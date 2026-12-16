@@ -8,6 +8,7 @@ object RoutingCommandBuilder {
     const val PRIORITY_SERVER_BYPASS = 10500
     const val PRIORITY_LAN_BYPASS = 10510
     const val PRIORITY_TUNNEL_MATCH = 10520
+    const val PRIORITY_NETD_HANDOFF = 11000
 
     const val CHAIN_DNS = "TUNNEL_GUM_DNS"
     const val CHAIN_KILLSWITCH = "TUNNEL_GUM_KILLSWITCH"
@@ -31,9 +32,9 @@ object RoutingCommandBuilder {
         // Always flush Tunnel Gum's isolated table & rules first for idempotency.
         cmds += buildRuleTeardownCommands()
 
-        // Ensure outer VPN packets to the remote server stay on main/underlying network.
+        // Ensure outer VPN packets to the remote server bypass table 210 and fall through to Android netd rules.
         if (serverEndpointIp.isNotBlank()) {
-            cmds += "ip rule add to $serverEndpointIp/32 lookup main priority $PRIORITY_SERVER_BYPASS"
+            cmds += "ip rule add to $serverEndpointIp/32 goto $PRIORITY_NETD_HANDOFF priority $PRIORITY_SERVER_BYPASS"
         }
 
         when (profile.routingMode) {

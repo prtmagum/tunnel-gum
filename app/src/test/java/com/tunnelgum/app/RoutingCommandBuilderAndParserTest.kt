@@ -30,7 +30,7 @@ class RoutingCommandBuilderAndParserTest {
                 serverEndpointIp = "203.0.113.20",
                 resolvedDnsServers = listOf("1.1.1.1"),
             )
-        assertTrue(cmds.any { it.contains("to 203.0.113.20/32 lookup main priority 10500") })
+        assertTrue(cmds.any { it.contains("to 203.0.113.20/32 goto 11000 priority 10500") })
         assertTrue(cmds.any { it.contains("to 192.168.0.0/16 lookup main priority 10510") })
         assertTrue(cmds.any { it.contains("ip route replace default dev ppp0 table 210") })
         assertTrue(cmds.any { it.contains("TUNNEL_GUM_DNS") && it.contains("1.1.1.1:53") })

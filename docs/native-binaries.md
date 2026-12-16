@@ -7,6 +7,7 @@ Tunnel Gum drives real Linux networking daemons over root (`libsu` / KernelSU / 
 | Binary | Packaged APK Name (`jniLibs/arm64-v8a/`) | Protocols |
 | --- | --- | --- |
 | `pppd` | `libpppd.so` | L2TP, L2TP/IPsec, SSTP, PPTP |
+| `pppol2tp` | `libpppol2tp.so` | Kernel-mode L2TP plugin for `pppd` (`CONFIG_PPPOL2TP`) |
 | `xl2tpd` | `libxl2tpd.so` | L2TP, L2TP/IPsec |
 | `charon` | `libcharon.so` | L2TP/IPsec PSK (strongSwan IKEv1) |
 | `swanctl` | `libswanctl.so` | L2TP/IPsec PSK (strongSwan config loader) |

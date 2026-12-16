@@ -88,6 +88,43 @@ fun ProfileEditorDialog(
     var showAdvanced by remember { mutableStateOf(false) }
     var validationErrors by remember { mutableStateOf<List<String>>(emptyList()) }
 
+    fun submit() {
+        val parsedRoutes =
+            splitRoutesText
+                .split("\n", ",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        val parsedDns =
+            customDnsText
+                .split(",", " ", "\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        val parsedTags =
+            tagsText
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+
+        val resolvedName = draft.name.trim().ifEmpty { draft.serverHost.trim() }
+        val finalized =
+            draft.copy(
+                name = resolvedName,
+                port = portText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
+                mtu = mtuText.toIntOrNull() ?: Profile.DEFAULT_MTU,
+                mru = mruText.toIntOrNull() ?: Profile.DEFAULT_MRU,
+                splitRoutes = parsedRoutes,
+                customDnsServers = parsedDns,
+                tags = parsedTags,
+            )
+        val errors = onSave(finalized)
+        if (errors.isEmpty()) {
+            onDismiss()
+        } else {
+            validationErrors = errors
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -96,7 +133,7 @@ fun ProfileEditorDialog(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 TopAppBar(
-                    title = { Text(if (isEditing) "Edit Profile" else "New Profile") },
+                    title = { Text(if (isEditing) "Edit VPN Profile" else "Add VPN Profile") },
                     navigationIcon = {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "Close")
@@ -105,40 +142,7 @@ fun ProfileEditorDialog(
                     actions = {
                         TextButton(
                             modifier = Modifier.testTag("save_profile_button"),
-                            onClick = {
-                                val parsedRoutes =
-                                    splitRoutesText
-                                        .split("\n", ",")
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                val parsedDns =
-                                    customDnsText
-                                        .split(",", " ", "\n")
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                val parsedTags =
-                                    tagsText
-                                        .split(",")
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .distinct()
-
-                                val finalized =
-                                    draft.copy(
-                                        port = portText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
-                                        mtu = mtuText.toIntOrNull() ?: Profile.DEFAULT_MTU,
-                                        mru = mruText.toIntOrNull() ?: Profile.DEFAULT_MRU,
-                                        splitRoutes = parsedRoutes,
-                                        customDnsServers = parsedDns,
-                                        tags = parsedTags,
-                                    )
-                                val errors = onSave(finalized)
-                                if (errors.isEmpty()) {
-                                    onDismiss()
-                                } else {
-                                    validationErrors = errors
-                                }
-                            },
+                            onClick = ::submit,
                         ) {
                             Text("Save")
                         }
@@ -177,62 +181,25 @@ fun ProfileEditorDialog(
                     }
                 }
 
-                if (!isEditing) {
-                    Text(
-                        text = "Quick Vendor Presets",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        VendorPreset.entries.forEach { preset ->
-                            AssistChip(
-                                onClick = {
-                                    val seeded = preset.createDraftProfile()
-                                    draft = seeded
-                                    portText = seeded.port?.toString().orEmpty()
-                                    mtuText = seeded.mtu.toString()
-                                    mruText = seeded.mru.toString()
-                                    splitRoutesText = seeded.splitRoutes.joinToString("\n")
-                                    tagsText = seeded.tags.joinToString(", ")
-                                },
-                                label = { Text(preset.displayName) },
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = draft.name,
-                    onValueChange = { draft = draft.copy(name = it) },
-                    label = { Text("Profile Name") },
-                    placeholder = { Text("e.g. Office MikroTik") },
-                    singleLine = true,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_name_input"),
-                )
-
-                Text(
-                    text = "Protocol",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    VpnProtocol.entries.forEach { protocol ->
+                    val orderedProtocols =
+                        listOf(
+                            VpnProtocol.L2TP_IPSEC,
+                            VpnProtocol.L2TP,
+                            VpnProtocol.SSTP,
+                            VpnProtocol.PPTP,
+                        )
+                    orderedProtocols.forEach { protocol ->
                         FilterChip(
                             selected = draft.protocol == protocol,
                             onClick = {
                                 draft = draft.copy(protocol = protocol, port = null)
                                 portText = ""
                             },
-                            label = { Text(protocol.displayName) },
+                            label = { Text(protocol.shortLabel) },
                         )
                     }
                 }
@@ -240,8 +207,8 @@ fun ProfileEditorDialog(
                 OutlinedTextField(
                     value = draft.serverHost,
                     onValueChange = { draft = draft.copy(serverHost = it) },
-                    label = { Text("Server Host / IP") },
-                    placeholder = { Text("vpn.example.com or 203.0.113.10") },
+                    label = { Text("Server IP or hostname *") },
+                    placeholder = { Text("e.g. 203.0.113.10 or vpn.example.com") },
                     singleLine = true,
                     modifier =
                         Modifier
@@ -249,53 +216,14 @@ fun ProfileEditorDialog(
                             .testTag("profile_host_input"),
                 )
 
-                OutlinedTextField(
-                    value = draft.username,
-                    onValueChange = { draft = draft.copy(username = it) },
-                    label = { Text("Username") },
-                    singleLine = true,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_username_input"),
-                )
-
-                OutlinedTextField(
-                    value = draft.password,
-                    onValueChange = { draft = draft.copy(password = it) },
-                    label = { Text("Password (encrypted locally)") },
-                    singleLine = true,
-                    visualTransformation =
-                        if (showPassword) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            val visibilityIcon =
-                                if (showPassword) {
-                                    Icons.Default.VisibilityOff
-                                } else {
-                                    Icons.Default.Visibility
-                                }
-                            Icon(
-                                imageVector = visibilityIcon,
-                                contentDescription = "Toggle password visibility",
-                            )
-                        }
-                    },
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_password_input"),
-                )
-
                 if (draft.protocol == VpnProtocol.L2TP_IPSEC) {
                     OutlinedTextField(
                         value = draft.ipsecPsk,
                         onValueChange = { draft = draft.copy(ipsecPsk = it) },
-                        label = { Text("IPsec Pre-Shared Key (PSK)") },
+                        label = { Text("IPsec pre-shared key (PSK) *") },
+                        supportingText = {
+                            Text("Used for IKEv1 Main Mode authentication. Encrypted locally.")
+                        },
                         singleLine = true,
                         visualTransformation =
                             if (showPsk) {
@@ -324,121 +252,65 @@ fun ProfileEditorDialog(
                     )
                 }
 
-                if (draft.protocol == VpnProtocol.SSTP) {
-                    Text(
-                        text = "SSTP TLS Certificate Mode",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SstpCertMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = draft.sstpCertMode == mode,
-                                onClick = { draft = draft.copy(sstpCertMode = mode) },
-                                label = { Text(mode.displayName) },
-                            )
-                        }
-                    }
-                    if (draft.sstpCertMode == SstpCertMode.ALLOW_SELF_SIGNED) {
-                        Text(
-                            text =
-                                "Warning: Disabling TLS verification trusts self-signed certificates. " +
-                                    "Use only for trusted lab/MikroTik endpoints.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (draft.sstpCertMode == SstpCertMode.CUSTOM_CA) {
-                        OutlinedTextField(
-                            value = draft.sstpCustomCaPem,
-                            onValueChange = { draft = draft.copy(sstpCustomCaPem = it) },
-                            label = { Text("Custom CA Certificate (PEM)") },
-                            minLines = 3,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                OutlinedTextField(
+                    value = draft.username,
+                    onValueChange = { draft = draft.copy(username = it) },
+                    label = { Text("Username *") },
+                    singleLine = true,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_username_input"),
+                )
 
                 OutlinedTextField(
-                    value = tagsText,
-                    onValueChange = { tagsText = it },
-                    label = { Text("Profile Tags (comma-separated)") },
-                    placeholder = { Text("Office, MikroTik, Home") },
+                    value = draft.password,
+                    onValueChange = { draft = draft.copy(password = it) },
+                    label = { Text("Password *") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    visualTransformation =
+                        if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            val visibilityIcon =
+                                if (showPassword) {
+                                    Icons.Default.VisibilityOff
+                                } else {
+                                    Icons.Default.Visibility
+                                }
+                            Icon(
+                                imageVector = visibilityIcon,
+                                contentDescription = "Toggle password visibility",
+                            )
+                        }
+                    },
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_password_input"),
                 )
 
-                HorizontalDivider()
-
-                Text(
-                    text = "Routing Mode",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoutingMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = draft.routingMode == mode,
-                            onClick = { draft = draft.copy(routingMode = mode) },
-                            label = { Text(mode.displayName) },
-                        )
-                    }
-                }
-
-                if (draft.routingMode == RoutingMode.FULL_TUNNEL) {
-                    ToggleRow(
-                        title = "Bypass Local LAN",
-                        subtitle = "Keep 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 direct",
-                        checked = draft.bypassLocalLan,
-                        onCheckedChange = { draft = draft.copy(bypassLocalLan = it) },
-                    )
-                    ToggleRow(
-                        title = "Kill Switch (Fail-Closed)",
-                        subtitle = "Block non-tunnel traffic via iptables if ppp0 drops unexpectedly",
-                        checked = draft.killSwitchEnabled,
-                        onCheckedChange = { draft = draft.copy(killSwitchEnabled = it) },
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = splitRoutesText,
-                        onValueChange = { splitRoutesText = it },
-                        label = { Text("Split Routes (CIDR per line)") },
-                        placeholder = { Text("192.168.88.0/24\n10.20.0.0/16") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                ToggleRow(
-                    title = "Use Server-Pushed DNS",
-                    subtitle = "Apply DNS pushed by PPP server (usepeerdns)",
-                    checked = draft.useServerDns,
-                    onCheckedChange = { draft = draft.copy(useServerDns = it) },
+                OutlinedTextField(
+                    value = draft.name,
+                    onValueChange = { draft = draft.copy(name = it) },
+                    label = { Text("Display name") },
+                    placeholder = { Text("Optional — defaults to server IP") },
+                    singleLine = true,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_name_input"),
                 )
 
-                if (!draft.useServerDns) {
-                    OutlinedTextField(
-                        value = customDnsText,
-                        onValueChange = { customDnsText = it },
-                        label = { Text("Custom DNS (IPv4, comma-separated)") },
-                        placeholder = { Text("1.1.1.1, 8.8.8.8") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                ToggleRow(
-                    title = "Auto-Reconnect",
-                    subtitle = "Reconnect with exponential backoff on drops or network handovers",
-                    checked = draft.autoReconnect,
-                    onCheckedChange = { draft = draft.copy(autoReconnect = it) },
-                )
-
-                OutlinedButton(
+                TextButton(
                     onClick = { showAdvanced = !showAdvanced },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (showAdvanced) "Hide Advanced Protocol Options" else "Show Advanced Protocol Options")
+                    Text(if (showAdvanced) "Hide advanced settings" else "Show advanced settings")
                     Icon(
                         imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = null,
@@ -446,6 +318,114 @@ fun ProfileEditorDialog(
                 }
 
                 if (showAdvanced) {
+                    HorizontalDivider()
+
+                    if (!isEditing) {
+                        Text(
+                            text = "Quick Vendor Presets",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            VendorPreset.entries.forEach { preset ->
+                                AssistChip(
+                                    onClick = {
+                                        val seeded = preset.createDraftProfile()
+                                        draft =
+                                            seeded.copy(
+                                                serverHost = draft.serverHost,
+                                                username = draft.username,
+                                                password = draft.password,
+                                                ipsecPsk = draft.ipsecPsk,
+                                            )
+                                        portText = seeded.port?.toString().orEmpty()
+                                        mtuText = seeded.mtu.toString()
+                                        mruText = seeded.mru.toString()
+                                        splitRoutesText = seeded.splitRoutes.joinToString("\n")
+                                        tagsText = seeded.tags.joinToString(", ")
+                                    },
+                                    label = { Text(preset.displayName) },
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = tagsText,
+                        onValueChange = { tagsText = it },
+                        label = { Text("Profile Tags (comma-separated)") },
+                        placeholder = { Text("Office, MikroTik, Home") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(
+                        text = "Routing Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RoutingMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = draft.routingMode == mode,
+                                onClick = { draft = draft.copy(routingMode = mode) },
+                                label = { Text(mode.displayName) },
+                            )
+                        }
+                    }
+
+                    if (draft.routingMode == RoutingMode.FULL_TUNNEL) {
+                        ToggleRow(
+                            title = "Bypass Local LAN",
+                            subtitle = "Keep 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 direct",
+                            checked = draft.bypassLocalLan,
+                            onCheckedChange = { draft = draft.copy(bypassLocalLan = it) },
+                        )
+                        ToggleRow(
+                            title = "Kill Switch (Fail-Closed)",
+                            subtitle = "Block non-tunnel traffic via iptables if ppp0 drops unexpectedly",
+                            checked = draft.killSwitchEnabled,
+                            onCheckedChange = { draft = draft.copy(killSwitchEnabled = it) },
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = splitRoutesText,
+                            onValueChange = { splitRoutesText = it },
+                            label = { Text("Split Routes (CIDR per line)") },
+                            placeholder = { Text("192.168.88.0/24\n10.20.0.0/16") },
+                            minLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    ToggleRow(
+                        title = "Use Server-Pushed DNS",
+                        subtitle = "Apply DNS pushed by PPP server (usepeerdns)",
+                        checked = draft.useServerDns,
+                        onCheckedChange = { draft = draft.copy(useServerDns = it) },
+                    )
+
+                    if (!draft.useServerDns) {
+                        OutlinedTextField(
+                            value = customDnsText,
+                            onValueChange = { customDnsText = it },
+                            label = { Text("Custom DNS (IPv4, comma-separated)") },
+                            placeholder = { Text("1.1.1.1, 8.8.8.8") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    ToggleRow(
+                        title = "Auto-Reconnect",
+                        subtitle = "Reconnect with exponential backoff on drops or network handovers",
+                        checked = draft.autoReconnect,
+                        onCheckedChange = { draft = draft.copy(autoReconnect = it) },
+                    )
+
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { portText = it.filter(Char::isDigit) },
@@ -455,6 +435,7 @@ fun ProfileEditorDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
+
                     Text(
                         text = "Authentication Method",
                         style = MaterialTheme.typography.titleSmall,
@@ -469,6 +450,7 @@ fun ProfileEditorDialog(
                             )
                         }
                     }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -490,6 +472,7 @@ fun ProfileEditorDialog(
                             modifier = Modifier.weight(1f),
                         )
                     }
+
                     if (draft.protocol == VpnProtocol.L2TP_IPSEC) {
                         OutlinedTextField(
                             value = draft.ipsecIdentifier,
@@ -501,11 +484,45 @@ fun ProfileEditorDialog(
                         OutlinedTextField(
                             value = draft.ipsecProposal,
                             onValueChange = { draft = draft.copy(ipsecProposal = it) },
-                            label = { Text("IKEv1 / ESP Proposals") },
+                            label = { Text("IKEv1 Proposals") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+
+                    if (draft.protocol == VpnProtocol.SSTP) {
+                        Text(
+                            text = "SSTP TLS Certificate Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SstpCertMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = draft.sstpCertMode == mode,
+                                    onClick = { draft = draft.copy(sstpCertMode = mode) },
+                                    label = { Text(mode.displayName) },
+                                )
+                            }
+                        }
+                        if (draft.sstpCertMode == SstpCertMode.ALLOW_SELF_SIGNED) {
+                            Text(
+                                text = "Warning: Trusts self-signed certificates. Use only on trusted endpoints.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (draft.sstpCertMode == SstpCertMode.CUSTOM_CA) {
+                            OutlinedTextField(
+                                value = draft.sstpCustomCaPem,
+                                onValueChange = { draft = draft.copy(sstpCustomCaPem = it) },
+                                label = { Text("Custom CA Certificate (PEM)") },
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
                     if (draft.protocol == VpnProtocol.PPTP) {
                         ToggleRow(
                             title = "Require MPPE-128",
@@ -522,40 +539,23 @@ fun ProfileEditorDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = {
-                        val parsedRoutes =
-                            splitRoutesText
-                                .split("\n", ",")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                        val parsedDns =
-                            customDnsText
-                                .split(",", " ", "\n")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                        val parsedTags =
-                            tagsText
-                                .split(",")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                                .distinct()
-                        val finalized =
-                            draft.copy(
-                                port = portText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(),
-                                mtu = mtuText.toIntOrNull() ?: Profile.DEFAULT_MTU,
-                                mru = mruText.toIntOrNull() ?: Profile.DEFAULT_MRU,
-                                splitRoutes = parsedRoutes,
-                                customDnsServers = parsedDns,
-                                tags = parsedTags,
-                            )
-                        val errors = onSave(finalized)
-                        if (errors.isEmpty()) onDismiss() else validationErrors = errors
-                    },
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(if (isEditing) "Update Profile" else "Create Profile")
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = ::submit,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save")
+                    }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }

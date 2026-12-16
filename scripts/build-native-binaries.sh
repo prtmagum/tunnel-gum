@@ -75,7 +75,7 @@ EOF
 
 COMPAT_CFLAGS="-O2 -fPIE -I${STAGE_DIR}/include -include ${BUILD_DIR}/android_compat.h"
 BASE_CFLAGS="-O2 -fPIE -I${STAGE_DIR}/include"
-BASE_LDFLAGS="-pie -L${STAGE_DIR}/lib"
+BASE_LDFLAGS="-pie -Wl,-z,max-page-size=16384 -L${STAGE_DIR}/lib"
 
 echo "==> Toolchain: ${TOOLCHAIN}/bin/${CC}"
 echo "==> Stage dir: ${STAGE_DIR}"
@@ -145,13 +145,19 @@ PYEOF
     CFLAGS="${COMPAT_CFLAGS}" LDFLAGS="${BASE_LDFLAGS}"
   make -j"$(nproc)" -C pppd pppd
   cp pppd/pppd "${OUT_DIR}/libpppd.so"
+  "${CC}" -O2 -fPIC -shared \
+    -I"${BUILD_DIR}/src/ppp" -I"${BUILD_DIR}/src/ppp/pppd" \
+    -DHAVE_CONFIG_H \
+    pppd/plugins/pppol2tp/pppol2tp.c \
+    -Wl,--allow-shlib-undefined -Wl,-z,max-page-size=16384 \
+    -o "${OUT_DIR}/libpppol2tp.so"
 )
 
-echo "==> Step 4/7: xl2tpd ${XL2TPD_VER} (with PPPD_PATH override support)"
+echo "==> Step 4/7: xl2tpd ${XL2TPD_VER} (with PPPD_PATH + PPPOL2TP_PLUGIN_PATH override support)"
 fetch_tarball "xl2tpd" "https://github.com/xelerance/xl2tpd/archive/refs/tags/v${XL2TPD_VER}.tar.gz"
-python3 - "${BUILD_DIR}/src/xl2tpd/xl2tpd.c" << 'PYEOF'
+python3 - "${BUILD_DIR}/src/xl2tpd/xl2tpd.c" "${BUILD_DIR}/src/xl2tpd/network.c" << 'PYEOF'
 import sys
-p = sys.argv[1]
+p, p2 = sys.argv[1], sys.argv[2]
 s = open(p).read()
 if "TUNNELGUM_PPPD_PATH" not in s:
     s = s.replace(
@@ -160,12 +166,26 @@ if "TUNNELGUM_PPPD_PATH" not in s:
         1,
     )
     s = s.replace("        execv (PPPD, stropt);", "        execv (pppd_bin, stropt);", 1)
-    open(p, "w").write(s)
+if "TUNNELGUM_PPPOL2TP_PLUGIN" not in s:
+    s = s.replace(
+        '       stropt[pos++] = strdup ("pppol2tp.so");',
+        '       const char *l2tp_plugin = getenv("PPPOL2TP_PLUGIN_PATH") ? getenv("PPPOL2TP_PLUGIN_PATH") : "pppol2tp.so"; /* TUNNELGUM_PPPOL2TP_PLUGIN */\n       stropt[pos++] = strdup (l2tp_plugin);',
+        1,
+    )
+open(p, "w").write(s)
+s2 = open(p2).read()
+if "TUNNELGUM_ANDROID_NO_PKTINFO" not in s2:
+    s2 = s2.replace(
+        "#ifdef LINUX\n    if (t->my_addr.ipi_addr.s_addr){",
+        "#if defined(LINUX) && !defined(__ANDROID__) /* TUNNELGUM_ANDROID_NO_PKTINFO */\n    if (t->my_addr.ipi_addr.s_addr){",
+        1,
+    )
+    open(p2, "w").write(s2)
 PYEOF
 (
   cd "${BUILD_DIR}/src/xl2tpd"
   make clean >/dev/null 2>&1 || true
-  make CC="${CC}" CFLAGS="${COMPAT_CFLAGS} -DLINUX -DUSE_KERNEL -DTRUST_PPPD_TO_DIE" LDFLAGS="${BASE_LDFLAGS}" xl2tpd
+  make CC="${CC}" CFLAGS="${COMPAT_CFLAGS} -DLINUX -DSANITY -DUSE_KERNEL -DTRUST_PPPD_TO_DIE" LDFLAGS="${BASE_LDFLAGS}" xl2tpd
   cp xl2tpd "${OUT_DIR}/libxl2tpd.so"
 )
 
@@ -228,7 +248,7 @@ fetch_tarball "pptp" "https://downloads.sourceforge.net/project/pptpclient/pptp/
 )
 
 echo "==> Stripping ARM64 binaries..."
-for bin in libpppd.so libxl2tpd.so libcharon.so libswanctl.so libsstpc.so libpptp.so; do
+for bin in libpppd.so libpppol2tp.so libxl2tpd.so libcharon.so libswanctl.so libsstpc.so libpptp.so; do
   "${STRIP}" "${OUT_DIR}/${bin}"
 done
 
