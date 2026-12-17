@@ -70,19 +70,23 @@ class IkeV1EspClient(
         return true
     }
 
+    private val txLock = Any()
+
     override fun send(packet: ByteArray) {
         val sa = outboundSa ?: return
         val sock = socket4500 ?: return
         if (closed) return
-        val esp =
-            IkeV1Crypto.wrapEspTransportUdp(
-                sa = sa,
-                seqNum = outboundSeq.getAndIncrement(),
-                srcPort = localL2tpPort,
-                dstPort = remoteL2tpPort,
-                l2tpPayload = packet,
-            )
-        sock.send(DatagramPacket(esp, esp.size))
+        synchronized(txLock) {
+            val esp =
+                IkeV1Crypto.wrapEspTransportUdp(
+                    sa = sa,
+                    seqNum = outboundSeq.getAndIncrement(),
+                    srcPort = localL2tpPort,
+                    dstPort = remoteL2tpPort,
+                    l2tpPayload = packet,
+                )
+            sock.send(DatagramPacket(esp, esp.size))
+        }
     }
 
     override fun receive(timeoutMs: Int): ByteArray? {

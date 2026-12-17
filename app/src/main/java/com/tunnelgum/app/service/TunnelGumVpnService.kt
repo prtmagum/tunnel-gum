@@ -111,6 +111,7 @@ class TunnelGumVpnService : VpnService(), VpnServiceHost {
             Builder()
                 .setSession("Tunnel Gum · ${profile.name}")
                 .setMtu(profile.mtu)
+                .setBlocking(true)
                 .addAddress(config.localIp, 32)
 
         effectiveDns.forEach { dns ->

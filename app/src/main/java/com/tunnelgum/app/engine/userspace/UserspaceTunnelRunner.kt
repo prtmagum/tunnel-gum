@@ -233,10 +233,20 @@ class UserspaceTunnelRunner(
                     launch(Dispatchers.IO) {
                         val buf = ByteArray(32768)
                         while (isActive && !ppp.terminated) {
-                            val read = runCatching { tunIn.read(buf) }.getOrDefault(-1)
-                            if (read <= 0) break
-                            txBytesCounter.addAndGet(read.toLong())
-                            ppp.sendIpPacket(buf.copyOf(read))
+                            val read =
+                                try {
+                                    tunIn.read(buf)
+                                } catch (ex: java.io.IOException) {
+                                    if (isActive && !ppp.terminated) {
+                                        logger.log(LogSource.SYSTEM, LogLevel.WARN, "tun0 read stopped: ${ex.message}")
+                                    }
+                                    -1
+                                }
+                            if (read < 0) break
+                            if (read > 0 && ((buf[0].toInt() ushr 4) and 0x0F) == 4) {
+                                txBytesCounter.addAndGet(read.toLong())
+                                ppp.sendIpPacket(buf.copyOf(read))
+                            }
                         }
                     }
 

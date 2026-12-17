@@ -155,6 +155,8 @@ class L2tpV2Client(
 
     private fun handleControlPacket(raw: ByteArray) {
         if (raw.size < 12) return
+        val pktTunnelId = ByteCodec.readU16(raw, 4)
+        if (pktTunnelId != 0 && pktTunnelId != localTunnelId) return
         val payload = processControlHeader(raw) ?: return
         val msgType = parseAvpU16(payload, AVP_MESSAGE_TYPE)
         when (msgType) {
