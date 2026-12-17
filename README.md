@@ -1,15 +1,17 @@
 # Tunnel Gum
 
-Local-first Android VPN client for rooted devices (KernelSU, BakaSU, SukiSU, Magisk) that restores legacy tunneling protocols — **L2TP (Plain)**, **L2TP/IPsec PSK**, **SSTP**, and **PPTP** — on Android 12+ (`minSdk 31`, `targetSdk 35`, `arm64-v8a`).
+Local-first Android VPN client with **Dual Engine Mode (Root Kernel Fast-Path + Non-Root Android `VpnService`)** that restores legacy tunneling protocols — **L2TP (Plain)**, **L2TP/IPsec PSK**, **SSTP**, and **PPTP** — on Android 12+ (`minSdk 31`, `targetSdk 35`, `arm64-v8a`).
 
 ## Highlights
 
 - **100% Local & Encrypted**: Zero cloud sync or third-party servers. Profiles live in Room with sensitive passwords and IPsec PSKs encrypted via **Android Keystore (AES-256-GCM)**.
+- **Dual Engine Mode (`Auto` / `Root` / `Non-Root`)**:
+  - **Root Engine (Kernel Fast-Path)**: drives native Linux daemons (`strongSwan charon/swanctl`, `xl2tpd` + kernel `libpppol2tp`, `pppd`, `sstpc`, `pptp`) via `libsu` (KernelSU / BakaSU / SukiSU / Magisk) with isolated `table 210` policy routing & `iptables` chains. Supports all 4 protocols including PPTP (GRE), hotspot routing, and coexistence with other `VpnService` apps.
+  - **Non-Root Engine (`VpnService`)**: pure-Kotlin userspace IKEv1/ESP (NAT-T), L2TPv2, SSTP (TLS), and PPP/MS-CHAPv2 engine over Android `VpnService` (`tun0`) — works on any Android 12+ device without root for L2TP/IPsec PSK, L2TP (Plain), and SSTP.
 - **Full Legacy Protocol Suite**:
-  - **L2TP / L2TP+IPsec PSK** (`strongSwan charon/swanctl` + `xl2tpd` + `pppd`) with MikroTik-friendly IKEv1 proposals.
-  - **SSTP** (`sstpc` + `pppd`) with System CA, Custom CA (`.pem`), or Self-Signed allowance.
-  - **PPTP** (`pptp` + `pppd`) with configurable MPPE-128 and stateless MPPE.
-- **Pure Root Policy-Based Routing**: Isolated Linux routing table (`table 210`), `ip rule` priority bands, and tagged `iptables` chains (`TUNNEL_GUM_DNS`, `TUNNEL_GUM_KILLSWITCH`) — compatible with both non-GKI 4.14 kernels (e.g. POCO X3 NFC) and GKI 2.0 kernels.
+  - **L2TP / L2TP+IPsec PSK** with MikroTik-friendly IKEv1/ESP proposals.
+  - **SSTP** with System CA, Custom CA (`.pem`), or Self-Signed allowance.
+  - **PPTP** (Root Engine) with configurable MPPE-128 and stateless MPPE.
 - **Network Engineer Toolkit**:
   - **Preflight Check** (root provider detection, `/dev/ppp`, `/dev/net/tun`, `/proc/config.gz`, `ip`/`iptables`, binary discovery).
   - **Live Dashboard** (uptime, assigned IP/interface, real-time RX/TX sparkline, filtered & secret-redacted daemon logs, connection history).
@@ -21,6 +23,7 @@ Local-first Android VPN client for rooted devices (KernelSU, BakaSU, SukiSU, Mag
 ## Documentation
 
 - [Domain Glossary](GLOSSARY.md)
+- [Engineering Progress Log](docs/PROGRESS.md)
 - [Native ARM64 Binaries Build & Packaging Guide](docs/native-binaries.md)
 - [Architecture Decision Records](docs/adr/)
 
