@@ -17,3 +17,10 @@
 
 # Keep Room entities & DAOs
 -keep class com.tunnelgum.app.data.local.** { *; }
+
+# Keep domain models, crypto serialization DTOs, Android services, and libsu
+-keep class com.tunnelgum.app.domain.model.** { *; }
+-keep class com.tunnelgum.app.data.crypto.** { *; }
+-keep class com.tunnelgum.app.service.** { *; }
+-keep class com.topjohnwu.superuser.** { *; }
+-dontwarn com.topjohnwu.superuser.**

@@ -13,6 +13,7 @@ captures/
 
 # Local machine config & signing
 local.properties
+keystore.properties
 *.jks
 *.keystore
 
