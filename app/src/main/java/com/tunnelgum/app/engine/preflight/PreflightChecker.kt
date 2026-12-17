@@ -1,6 +1,7 @@
 package com.tunnelgum.app.engine.preflight
 
 import com.tunnelgum.app.domain.model.CheckStatus
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.PreflightCheckItem
 import com.tunnelgum.app.domain.model.PreflightReport
 import com.tunnelgum.app.domain.model.RootProvider
@@ -12,30 +13,63 @@ class PreflightChecker(
     private val binaryResolver: BinaryResolver,
     private val deviceAbiProvider: () -> String = { "arm64-v8a" },
 ) {
-    suspend fun runAudit(customBinaryDir: String = ""): PreflightReport {
+    suspend fun runAudit(
+        customBinaryDir: String = "",
+        engineMode: EngineMode = EngineMode.AUTO,
+    ): PreflightReport {
         val now = System.currentTimeMillis()
-        val rootGranted = rootShell.isRootGranted()
         val items = mutableListOf<PreflightCheckItem>()
 
+        items +=
+            PreflightCheckItem(
+                id = "vpn_service",
+                title = "Non-Root Engine (Android VpnService)",
+                category = "Engine",
+                status = CheckStatus.PASS,
+                detail = "Ready for L2TP/IPsec PSK, L2TP (Plain), and SSTP without root (PPTP requires Root)",
+            )
+
+        val rootGranted =
+            if (engineMode == EngineMode.NON_ROOT) {
+                false
+            } else {
+                rootShell.isRootGranted()
+            }
+
         if (!rootGranted) {
+            val rootStatus = if (engineMode == EngineMode.ROOT) CheckStatus.FAIL else CheckStatus.WARN
+            val rootDetail =
+                when (engineMode) {
+                    EngineMode.NON_ROOT -> "Skipped because Engine Mode is set to Non-Root (VpnService)."
+                    EngineMode.AUTO -> "No root detected. Auto mode will use Non-Root VpnService."
+                    EngineMode.ROOT -> "Root permission was denied or no su provider responded."
+                }
+            val rootHint =
+                when (engineMode) {
+                    EngineMode.NON_ROOT ->
+                        "Switch Engine Mode to Auto or Root in Settings to use kernel fast-path or PPTP."
+                    EngineMode.AUTO -> "Grant root in KernelSU/BakaSU for kernel PPPoL2TP fast-path and PPTP."
+                    EngineMode.ROOT -> "Grant superuser in KernelSU/BakaSU/Magisk or switch Engine Mode to Non-Root."
+                }
             items +=
                 PreflightCheckItem(
                     id = "root",
                     title = "Root Shell Access",
                     category = "Privilege",
-                    status = CheckStatus.FAIL,
-                    detail = "Root permission was denied or no su provider responded.",
-                    remediation = "Grant superuser permission to Tunnel Gum in KernelSU, BakaSU, or Magisk Manager.",
+                    status = rootStatus,
+                    detail = rootDetail,
+                    remediation = rootHint,
                 )
             return PreflightReport(
                 checkedAtEpochMs = now,
                 rootGranted = false,
                 rootProvider = RootProvider.NONE,
-                rootVersion = "Unavailable",
-                kernelRelease = "Unknown",
+                rootVersion = if (engineMode == EngineMode.NON_ROOT) "Non-Root Mode" else "Unavailable",
+                kernelRelease = "Android VpnService",
                 deviceAbi = deviceAbiProvider(),
                 items = items,
                 binaries = emptyList(),
+                engineMode = engineMode,
             )
         }
 
@@ -103,6 +137,7 @@ class PreflightChecker(
             deviceAbi = deviceAbiProvider(),
             items = items,
             binaries = binaries,
+            engineMode = engineMode,
         )
     }
 

@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.tunnelgum.app.domain.model.ConnectionRecord
 import com.tunnelgum.app.domain.model.DiagnosticProbeResult
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.LogEntry
 import com.tunnelgum.app.domain.model.LogLevel
 import com.tunnelgum.app.domain.model.LogSource
@@ -86,6 +87,7 @@ fun DashboardScreen(
     uiState: TunnelGumUiState,
     onConnect: (Profile) -> Unit,
     onDisconnect: () -> Unit,
+    onEngineModeChange: (EngineMode) -> Unit,
     onOpenProfiles: () -> Unit,
     onRunPing: (String) -> Unit,
     onRunTcpProbe: (String, Int) -> Unit,
@@ -118,9 +120,11 @@ fun DashboardScreen(
             HeroTunnelCard(
                 tunnelState = uiState.tunnelState,
                 preferredProfile = uiState.preferredProfile,
+                engineMode = uiState.settings.engineMode,
                 nowMs = nowMs,
                 onConnect = onConnect,
                 onDisconnect = onDisconnect,
+                onEngineModeChange = onEngineModeChange,
                 onOpenProfiles = onOpenProfiles,
             )
         }
@@ -200,9 +204,11 @@ fun DashboardScreen(
 private fun HeroTunnelCard(
     tunnelState: TunnelState,
     preferredProfile: Profile?,
+    engineMode: EngineMode,
     nowMs: Long,
     onConnect: (Profile) -> Unit,
     onDisconnect: () -> Unit,
+    onEngineModeChange: (EngineMode) -> Unit,
     onOpenProfiles: () -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
@@ -281,6 +287,16 @@ private fun HeroTunnelCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.primary,
                     )
+                } else {
+                    AssistChip(
+                        onClick = {
+                            val entries = EngineMode.entries
+                            val next = entries[(entries.indexOf(engineMode) + 1) % entries.size]
+                            onEngineModeChange(next)
+                        },
+                        label = { Text("Engine: ${engineMode.displayName}") },
+                        modifier = Modifier.testTag("dashboard_engine_chip"),
+                    )
                 }
             }
 
@@ -292,7 +308,8 @@ private fun HeroTunnelCard(
                     )
                     Text(
                         text =
-                            "${tunnelState.protocol.displayName} · ${tunnelState.routingMode.displayName}" +
+                            "${tunnelState.protocol.displayName} · ${tunnelState.activeEngine.shortLabel} · " +
+                                tunnelState.routingMode.displayName +
                                 if (tunnelState.killSwitchActive) " · Kill Switch" else "",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -342,7 +359,7 @@ private fun HeroTunnelCard(
                             if (preferredProfile != null) {
                                 "${preferredProfile.protocol.displayName} · ${preferredProfile.serverHost}"
                             } else {
-                                "Create a VPN Profile in the Profiles tab to establish a root tunnel."
+                                "Create a VPN Profile in the Profiles tab to establish a tunnel."
                             },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

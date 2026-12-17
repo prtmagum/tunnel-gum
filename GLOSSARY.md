@@ -1,10 +1,14 @@
 # Tunnel Gum
 
-Local-first VPN client for rooted Android devices that restores legacy point-to-point tunneling protocols (L2TP, L2TP/IPsec, SSTP, and PPTP) with full control over routing, diagnostics, and credentials.
+Local-first Android VPN client (supporting both Root Kernel Fast-Path and Non-Root Android `VpnService` engines) that restores legacy point-to-point tunneling protocols (L2TP, L2TP/IPsec, SSTP, and PPTP) with full control over routing, diagnostics, and credentials.
 
 ## Language
 
 ### Core Concepts
+
+**Engine Mode**:
+The execution backend chosen by the user in Settings or on the Dashboard—**Auto** (uses Root Kernel Fast-Path when available, otherwise Non-Root `VpnService`), **Root** (native Linux daemons + kernel `ppp0` + `table 210`), or **Non-Root** (userspace protocol stack over Android `VpnService` `tun0` for L2TP/IPsec, L2TP, and SSTP).
+_Avoid_: Backend mode, driver mode, privilege toggle
 
 **Profile**:
 A saved VPN configuration containing a protocol, remote endpoint, authentication credentials, **Profile Tags**, and a **Routing Mode**.

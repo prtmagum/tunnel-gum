@@ -16,6 +16,7 @@ import com.tunnelgum.app.engine.root.LibsuRootShell
 import com.tunnelgum.app.engine.root.RootShell
 import com.tunnelgum.app.engine.tunnel.TunnelController
 import com.tunnelgum.app.service.TunnelForegroundService
+import com.tunnelgum.app.service.TunnelGumVpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -81,5 +82,6 @@ class AppContainer(
             onForegroundServiceToggle = { active ->
                 runCatching { TunnelForegroundService.setRunning(context, active) }
             },
+            vpnServiceBridge = TunnelGumVpnService.createBridge(context),
         )
 }

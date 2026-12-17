@@ -41,15 +41,21 @@ data class PreflightReport(
     val deviceAbi: String,
     val items: List<PreflightCheckItem>,
     val binaries: List<BinaryCheck>,
+    val engineMode: EngineMode = EngineMode.AUTO,
 ) {
     val passedCount: Int get() = items.count { it.status == CheckStatus.PASS }
     val warningCount: Int get() = items.count { it.status == CheckStatus.WARN }
     val failedCount: Int get() = items.count { it.status == CheckStatus.FAIL }
 
     fun supportsProtocol(protocol: VpnProtocol): Boolean {
-        if (!rootGranted) return false
-        val readyBinaries = binaries.filter { it.isExecutable }.map { it.name }.toSet()
-        return protocol.requiredBinaries.all { it in readyBinaries }
+        val rootReady =
+            rootGranted &&
+                protocol.requiredBinaries.all { bin -> binaries.any { it.name == bin && it.isExecutable } }
+        return when (engineMode) {
+            EngineMode.ROOT -> rootReady
+            EngineMode.NON_ROOT -> protocol.supportsNonRoot
+            EngineMode.AUTO -> rootReady || protocol.supportsNonRoot
+        }
     }
 }
 
@@ -71,6 +77,7 @@ data class DiagnosticProbeResult(
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
+    val engineMode: EngineMode = EngineMode.AUTO,
     val customBinaryDir: String = "",
     val autoConnectOnBoot: Boolean = false,
     val bootProfileId: String? = null,

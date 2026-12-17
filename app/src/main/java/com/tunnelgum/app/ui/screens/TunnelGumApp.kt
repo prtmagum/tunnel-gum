@@ -1,7 +1,9 @@
 package com.tunnelgum.app.ui.screens
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -39,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.FileProvider
 import com.tunnelgum.app.data.crypto.ImportResult
+import com.tunnelgum.app.domain.model.EngineMode
+import com.tunnelgum.app.domain.model.Profile
 import com.tunnelgum.app.ui.state.TunnelGumUiState
 import com.tunnelgum.app.ui.state.TunnelGumViewModel
 import kotlinx.coroutines.launch
@@ -68,6 +72,40 @@ fun TunnelGumApp(
 
     var pendingImportPayload by remember { mutableStateOf<String?>(null) }
     var importPassphrase by remember { mutableStateOf("") }
+    var pendingVpnConsentProfile by remember { mutableStateOf<Profile?>(null) }
+
+    val vpnConsentLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            val target = pendingVpnConsentProfile
+            pendingVpnConsentProfile = null
+            if (result.resultCode == Activity.RESULT_OK && target != null) {
+                viewModel.connect(target)
+            } else if (target != null) {
+                viewModel.showMessage("VPN permission is required for Non-Root mode.")
+            }
+        }
+
+    fun requestConnect(profile: Profile) {
+        scope.launch {
+            val useNonRoot = viewModel.requiresVpnConsent(profile)
+            if (useNonRoot) {
+                val prepareIntent = runCatching { VpnService.prepare(context) }.getOrNull()
+                if (prepareIntent != null) {
+                    pendingVpnConsentProfile = profile
+                    vpnConsentLauncher.launch(prepareIntent)
+                    return@launch
+                }
+            }
+            viewModel.connect(profile)
+        }
+    }
+
+    fun updateEngineMode(mode: EngineMode) {
+        viewModel.updateSettings(refreshPreflight = true) { it.copy(engineMode = mode) }
+        viewModel.showMessage("VPN Engine switched to ${mode.displayName}")
+    }
 
     val openDocumentLauncher =
         rememberLauncherForActivityResult(
@@ -129,8 +167,9 @@ fun TunnelGumApp(
                 AppTab.DASHBOARD ->
                     DashboardScreen(
                         uiState = uiState,
-                        onConnect = viewModel::connect,
+                        onConnect = ::requestConnect,
                         onDisconnect = viewModel::disconnect,
+                        onEngineModeChange = ::updateEngineMode,
                         onOpenProfiles = { selectedTabIndex = AppTab.PROFILES.ordinal },
                         onRunPing = viewModel::runPingProbe,
                         onRunTcpProbe = viewModel::runTcpProbe,
@@ -149,7 +188,7 @@ fun TunnelGumApp(
                         onDuplicateProfile = viewModel::duplicateProfile,
                         onTogglePin = viewModel::togglePin,
                         onConnect = { profile ->
-                            viewModel.connect(profile)
+                            requestConnect(profile)
                             selectedTabIndex = AppTab.DASHBOARD.ordinal
                         },
                         onExportEncrypted = { passphrase ->
@@ -180,6 +219,7 @@ fun TunnelGumApp(
                     SettingsScreen(
                         settings = uiState.settings,
                         profiles = uiState.profiles,
+                        onEngineModeChange = ::updateEngineMode,
                         onThemeModeChange = { mode ->
                             viewModel.updateSettings { it.copy(themeMode = mode) }
                         },

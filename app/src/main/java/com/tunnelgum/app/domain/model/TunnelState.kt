@@ -31,6 +31,7 @@ sealed interface TunnelState {
         val killSwitchActive: Boolean,
         val connectedAtEpochMs: Long,
         val trafficStats: TrafficStats = TrafficStats(),
+        val activeEngine: EngineMode = EngineMode.ROOT,
     ) : TunnelState
 
     data class Reconnecting(

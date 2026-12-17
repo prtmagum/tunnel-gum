@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.tunnelgum.app.data.crypto.CryptoEngine
 import com.tunnelgum.app.di.AppContainer
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.Profile
 import com.tunnelgum.app.domain.model.TunnelState
 import com.tunnelgum.app.domain.model.VpnProtocol
@@ -43,6 +44,7 @@ class TunnelControllerLifecycleTest {
                     cryptoEngineOverride = PassThroughCrypto(),
                     inMemoryDb = true,
                 )
+            container.settingsStore.update { it.copy(engineMode = EngineMode.ROOT) }
             val fgsEvents = mutableListOf<Boolean>()
             val dispatcher = StandardTestDispatcher(testScheduler)
             val controller =
@@ -130,6 +132,48 @@ class TunnelControllerLifecycleTest {
                 "Disconnect must break Reconnecting immediately, got ${controller.tunnelState.value}",
                 controller.tunnelState.value is TunnelState.Disconnected,
             )
+
+            container.database.close()
+        }
+
+    @Test
+    fun nonRootModeRejectsPptpWithClearGuidance() =
+        runTest {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val fakeShell = FakeRootShell(rootGranted = false)
+            val container =
+                AppContainer(
+                    context = context,
+                    rootShellOverride = fakeShell,
+                    cryptoEngineOverride = PassThroughCrypto(),
+                    inMemoryDb = true,
+                )
+            container.settingsStore.update { it.copy(engineMode = EngineMode.NON_ROOT) }
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val controller =
+                TunnelController(
+                    runtimeDir = container.runtimeDir,
+                    rootShell = fakeShell,
+                    binaryResolver = container.binaryResolver,
+                    profileRepository = container.profileRepository,
+                    settingsStore = container.settingsStore,
+                    scope = CoroutineScope(dispatcher),
+                )
+
+            val pptpProfile =
+                Profile(
+                    name = "Legacy PPTP",
+                    protocol = VpnProtocol.PPTP,
+                    serverHost = "203.0.113.10",
+                    username = "user",
+                    password = "pw",
+                )
+            controller.connect(pptpProfile)
+            advanceUntilIdle()
+
+            val state = controller.tunnelState.value
+            assertTrue("Expected Error state for PPTP in Non-Root mode, got $state", state is TunnelState.Error)
+            assertTrue((state as TunnelState.Error).message.contains("requires Root Engine"))
 
             container.database.close()
         }

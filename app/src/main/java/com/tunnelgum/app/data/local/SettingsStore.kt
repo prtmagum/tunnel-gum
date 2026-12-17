@@ -2,6 +2,7 @@ package com.tunnelgum.app.data.local
 
 import android.content.Context
 import com.tunnelgum.app.domain.model.AppSettings
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         prefs.edit()
             .putString(KEY_THEME_MODE, next.themeMode.name)
             .putBoolean(KEY_DYNAMIC_COLOR, next.dynamicColor)
+            .putString(KEY_ENGINE_MODE, next.engineMode.name)
             .putString(KEY_CUSTOM_BINARY_DIR, next.customBinaryDir)
             .putBoolean(KEY_AUTO_CONNECT_BOOT, next.autoConnectOnBoot)
             .putString(KEY_BOOT_PROFILE_ID, next.bootProfileId)
@@ -36,9 +38,14 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         val theme =
             runCatching { ThemeMode.valueOf(themeName ?: ThemeMode.SYSTEM.name) }
                 .getOrDefault(ThemeMode.SYSTEM)
+        val engineName = prefs.getString(KEY_ENGINE_MODE, EngineMode.AUTO.name)
+        val engine =
+            runCatching { EngineMode.valueOf(engineName ?: EngineMode.AUTO.name) }
+                .getOrDefault(EngineMode.AUTO)
         return AppSettings(
             themeMode = theme,
             dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
+            engineMode = engine,
             customBinaryDir = prefs.getString(KEY_CUSTOM_BINARY_DIR, "") ?: "",
             autoConnectOnBoot = prefs.getBoolean(KEY_AUTO_CONNECT_BOOT, false),
             bootProfileId = prefs.getString(KEY_BOOT_PROFILE_ID, null),
@@ -50,6 +57,7 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         private const val PREFS_NAME = "tunnel_gum_settings"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_ENGINE_MODE = "engine_mode"
         private const val KEY_CUSTOM_BINARY_DIR = "custom_binary_dir"
         private const val KEY_AUTO_CONNECT_BOOT = "auto_connect_on_boot"
         private const val KEY_BOOT_PROFILE_ID = "boot_profile_id"

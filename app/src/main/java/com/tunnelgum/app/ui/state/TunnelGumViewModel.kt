@@ -133,6 +133,8 @@ class TunnelGumViewModel(
 
     fun connect(profile: Profile) = container.tunnelController.connect(profile)
 
+    suspend fun requiresVpnConsent(profile: Profile): Boolean = container.tunnelController.willUseNonRootEngine(profile)
+
     fun disconnect() = container.tunnelController.disconnect()
 
     fun emergencyNetworkReset() {
@@ -152,8 +154,12 @@ class TunnelGumViewModel(
     fun runPreflightCheck() {
         viewModelScope.launch {
             transientState.value = transientState.value.copy(isRunningPreflight = true)
-            val customDir = container.settingsStore.settings.value.customBinaryDir
-            val report = container.preflightChecker.runAudit(customDir)
+            val currentSettings = container.settingsStore.settings.value
+            val report =
+                container.preflightChecker.runAudit(
+                    customBinaryDir = currentSettings.customBinaryDir,
+                    engineMode = currentSettings.engineMode,
+                )
             transientState.value =
                 transientState.value.copy(
                     preflightReport = report,
@@ -162,21 +168,8 @@ class TunnelGumViewModel(
         }
     }
 
-    fun runDiagnosticProbe(probeAction: suspend () -> DiagnosticProbeResult) {
-        viewModelScope.launch {
-            transientState.value = transientState.value.copy(isRunningProbe = true)
-            val result = probeAction()
-            val next = (listOf(result) + transientState.value.probeResults).take(15)
-            transientState.value =
-                transientState.value.copy(
-                    probeResults = next,
-                    isRunningProbe = false,
-                )
-        }
-    }
-
     fun runPingProbe(target: String) =
-        runDiagnosticProbe {
+        launchProbe(viewModelScope, transientState) {
             val iface = (container.tunnelController.tunnelState.value as? TunnelState.Connected)?.interfaceName
             container.diagnosticToolkit.runPing(target, iface)
         }
@@ -184,12 +177,12 @@ class TunnelGumViewModel(
     fun runTcpProbe(
         host: String,
         port: Int,
-    ) = runDiagnosticProbe {
+    ) = launchProbe(viewModelScope, transientState) {
         container.diagnosticToolkit.runTcpPortProbe(host, port)
     }
 
     fun runRouteInspector() =
-        runDiagnosticProbe {
+        launchProbe(viewModelScope, transientState) {
             container.diagnosticToolkit.inspectRoutingTable()
         }
 
@@ -237,6 +230,23 @@ class TunnelGumViewModel(
 
     fun showMessage(message: String?) {
         transientState.value = transientState.value.copy(snackbarMessage = message)
+    }
+}
+
+private fun launchProbe(
+    scope: kotlinx.coroutines.CoroutineScope,
+    transientState: MutableStateFlow<TransientUiState>,
+    probeAction: suspend () -> DiagnosticProbeResult,
+) {
+    scope.launch {
+        transientState.value = transientState.value.copy(isRunningProbe = true)
+        val result = probeAction()
+        val next = (listOf(result) + transientState.value.probeResults).take(15)
+        transientState.value =
+            transientState.value.copy(
+                probeResults = next,
+                isRunningProbe = false,
+            )
     }
 }
 

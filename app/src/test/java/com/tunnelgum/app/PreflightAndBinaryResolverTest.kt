@@ -1,6 +1,7 @@
 package com.tunnelgum.app
 
 import com.tunnelgum.app.domain.model.CheckStatus
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.RootProvider
 import com.tunnelgum.app.domain.model.VpnProtocol
 import com.tunnelgum.app.engine.preflight.PreflightChecker
@@ -70,7 +71,7 @@ class PreflightAndBinaryResolverTest {
             val resolver = BinaryResolver("/app/lib/arm64", shell)
             val checker = PreflightChecker(shell, resolver) { "arm64-v8a" }
 
-            val report = checker.runAudit()
+            val report = checker.runAudit(engineMode = EngineMode.ROOT)
             assertTrue(report.rootGranted)
             assertEquals(RootProvider.BAKASU, report.rootProvider)
             assertEquals("4.14.355-surya-BakaSU", report.kernelRelease)
@@ -86,9 +87,9 @@ class PreflightAndBinaryResolverTest {
             val resolver = BinaryResolver("/app/lib/arm64", shell)
             val checker = PreflightChecker(shell, resolver)
 
-            val report = checker.runAudit()
+            val report = checker.runAudit(engineMode = EngineMode.ROOT)
             assertFalse(report.rootGranted)
             assertEquals(RootProvider.NONE, report.rootProvider)
-            assertEquals(CheckStatus.FAIL, report.items.first().status)
+            assertEquals(CheckStatus.FAIL, report.items.first { it.id == "root" }.status)
         }
 }

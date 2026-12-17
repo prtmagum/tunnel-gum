@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.tunnelgum.app.domain.model.AppSettings
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.Profile
 import com.tunnelgum.app.domain.model.ThemeMode
 import com.tunnelgum.app.ui.theme.StatusError
@@ -49,6 +50,7 @@ import com.tunnelgum.app.ui.theme.StatusError
 fun SettingsScreen(
     settings: AppSettings,
     profiles: List<Profile>,
+    onEngineModeChange: (EngineMode) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onCustomBinaryDirSave: (String) -> Unit,
@@ -67,6 +69,46 @@ fun SettingsScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item {
+            SettingsCard(title = "VPN Engine") {
+                Text(
+                    text = "Execution Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.fillMaxWidth().testTag("engine_mode_selector"),
+                ) {
+                    EngineMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
+                            selected = settings.engineMode == mode,
+                            onClick = { onEngineModeChange(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(idx, EngineMode.entries.size),
+                        ) {
+                            Text(mode.displayName)
+                        }
+                    }
+                }
+                val engineDescription =
+                    when (settings.engineMode) {
+                        EngineMode.AUTO ->
+                            "Automatically uses Root Kernel Fast-Path when KernelSU/BakaSU + binaries are ready, " +
+                                "and falls back to Non-Root Android VpnService on unrooted devices."
+                        EngineMode.ROOT ->
+                            "Kernel Fast-Path via libsu (strongSwan, xl2tpd, pppd, sstpc, pptp). " +
+                                "Supports PPTP, hotspot routing, and runs alongside other VpnService apps."
+                        EngineMode.NON_ROOT ->
+                            "Pure Android VpnService userspace engine — no root required. " +
+                                "Supports L2TP/IPsec PSK, L2TP (Plain), and SSTP (PPTP requires Root)."
+                    }
+                Text(
+                    text = engineDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         item {
             SettingsCard(title = "Appearance") {
                 Text(

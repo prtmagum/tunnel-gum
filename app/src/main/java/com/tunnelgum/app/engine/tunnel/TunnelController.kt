@@ -2,6 +2,7 @@ package com.tunnelgum.app.engine.tunnel
 
 import com.tunnelgum.app.data.local.ProfileRepository
 import com.tunnelgum.app.data.local.SettingsStore
+import com.tunnelgum.app.domain.model.EngineMode
 import com.tunnelgum.app.domain.model.LogEntry
 import com.tunnelgum.app.domain.model.LogLevel
 import com.tunnelgum.app.domain.model.LogSource
@@ -16,6 +17,9 @@ import com.tunnelgum.app.engine.root.BinaryResolver.Companion.shellQuote
 import com.tunnelgum.app.engine.root.RootShell
 import com.tunnelgum.app.engine.routing.RoutingCommandBuilder
 import com.tunnelgum.app.engine.routing.TrafficStatsParser
+import com.tunnelgum.app.engine.userspace.UserspaceLogger
+import com.tunnelgum.app.engine.userspace.UserspaceTunnelRunner
+import com.tunnelgum.app.engine.userspace.VpnServiceBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +42,7 @@ class TunnelController(
     private val settingsStore: SettingsStore,
     private val scope: CoroutineScope,
     private val onForegroundServiceToggle: (active: Boolean) -> Unit = {},
+    private val vpnServiceBridge: VpnServiceBridge? = null,
 ) {
     private val cleanupMutex = Mutex()
     private val logBuffer = TunnelLogBuffer()
@@ -53,12 +58,16 @@ class TunnelController(
     @Volatile
     private var userInitiatedDisconnect = false
 
+    @Volatile
+    private var activeUserspaceRunner: UserspaceTunnelRunner? = null
+
     private var activeRecordId: Long? = null
     private var lifecycleJob: Job? = null
     private var monitorJob: Job? = null
     private val daemonJobs = mutableListOf<Job>()
 
     suspend fun cleanupOrphansOnStartup() {
+        if (settingsStore.settings.value.engineMode == EngineMode.NON_ROOT) return
         if (!rootShell.isRootGranted()) return
         val cmds =
             RoutingCommandBuilder.buildFullCleanupCommands(
@@ -67,6 +76,19 @@ class TunnelController(
             )
         cmds.forEach { rootShell.exec(it) }
         logBuffer.append(LogSource.SYSTEM, LogLevel.INFO, "Startup orphan cleanup completed cleanly.")
+    }
+
+    suspend fun willUseNonRootEngine(profile: Profile): Boolean {
+        val settings = settingsStore.settings.value
+        val resolved =
+            determineEffectiveEngine(
+                preferred = settings.engineMode,
+                customBinaryDir = settings.customBinaryDir,
+                profile = profile,
+                rootShell = rootShell,
+                binaryResolver = binaryResolver,
+            )
+        return resolved == EngineMode.NON_ROOT
     }
 
     fun connect(profile: Profile) {
@@ -191,6 +213,10 @@ class TunnelController(
         logBuffer.setSecrets(setOf(profile.password, profile.ipsecPsk))
         settingsStore.update { it.copy(lastUsedProfileId = profile.id) }
 
+        if (willUseNonRootEngine(profile)) {
+            return connectNonRoot(profile)
+        }
+
         _tunnelState.value =
             TunnelState.Connecting(
                 profileId = profile.id,
@@ -200,14 +226,24 @@ class TunnelController(
             )
 
         if (!rootShell.isRootGranted()) {
-            failConnection(profile, "Root access denied. Grant superuser permission in KernelSU/BakaSU.")
+            failConnection(
+                profile,
+                "Root access denied. Grant superuser in KernelSU/BakaSU or switch Engine Mode to Non-Root in Settings.",
+            )
             return ConnectOutcome.FatalError
         }
 
         val customDir = settingsStore.settings.value.customBinaryDir
-        val resolvedBinaries =
-            resolveRequiredBinaries(profile, customDir)
-                ?: return ConnectOutcome.FatalError
+        val (resolvedBinaries, missingBinaries) = resolveProfileBinaries(binaryResolver, profile, customDir)
+        if (missingBinaries.isNotEmpty()) {
+            failConnection(
+                profile,
+                "Missing native binaries: ${missingBinaries.joinToString(
+                    ", ",
+                )}. Open Preflight for build instructions.",
+            )
+            return ConnectOutcome.FatalError
+        }
 
         // Start Foreground Service only after root and native binaries are verified.
         onForegroundServiceToggle(true)
@@ -259,19 +295,7 @@ class TunnelController(
                 stage = "Applying policy routing & DNS",
             )
 
-        val routingCommands =
-            RoutingCommandBuilder.buildApplyRoutingCommands(
-                profile = profile,
-                interfaceName = ifaceInfo.interfaceName,
-                serverEndpointIp = serverEndpointIp,
-                resolvedDnsServers = resolvedDns,
-            )
-        routingCommands.forEach { cmd ->
-            val res = rootShell.exec(cmd)
-            if (!res.isSuccess && res.stderr.isNotEmpty()) {
-                logBuffer.append(LogSource.ROUTING, LogLevel.WARN, res.stderr.joinToString(" "))
-            }
-        }
+        applyRoutingPlan(rootShell, logBuffer, profile, ifaceInfo.interfaceName, serverEndpointIp, resolvedDns)
 
         activeRecordId = profileRepository.startConnectionRecord(profile)
         _tunnelState.value =
@@ -286,39 +310,183 @@ class TunnelController(
                 routingMode = profile.routingMode,
                 killSwitchActive = profile.routingMode == RoutingMode.FULL_TUNNEL && profile.killSwitchEnabled,
                 connectedAtEpochMs = System.currentTimeMillis(),
+                activeEngine = EngineMode.ROOT,
             )
         logBuffer.append(
             LogSource.SYSTEM,
             LogLevel.INFO,
             "Tunnel connected on ${ifaceInfo.interfaceName} (${ifaceInfo.localIp} -> ${ifaceInfo.peerIp})",
         )
-        startTrafficMonitor(profile, ifaceInfo.interfaceName)
+        startTrafficLoop(
+            pollCounters = {
+                val res = rootShell.exec("cat /proc/net/dev")
+                TrafficStatsParser.parseProcNetDev(res.stdout, ifaceInfo.interfaceName)?.let {
+                    it.rxBytes to it.txBytes
+                }
+            },
+            onInterfaceLost = {
+                logBuffer.append(LogSource.PPPD, LogLevel.ERROR, "${ifaceInfo.interfaceName} disappeared.")
+                triggerReconnect(profile, reason = "${ifaceInfo.interfaceName} dropped")
+            },
+        )
         return ConnectOutcome.Connected
     }
 
-    private suspend fun resolveRequiredBinaries(
-        profile: Profile,
-        customDir: String,
-    ): Map<String, String>? {
-        val map = mutableMapOf<String, String>()
-        val missing = mutableListOf<String>()
-        for (name in profile.protocol.requiredBinaries) {
-            val check = binaryResolver.resolve(name, customDir)
-            val path = check.resolvedPath
-            if (check.isExecutable && path != null) {
-                map[name] = path
-            } else {
-                missing += name
-            }
-        }
-        if (missing.isNotEmpty()) {
+    private suspend fun connectNonRoot(profile: Profile): ConnectOutcome {
+        if (!profile.protocol.supportsNonRoot) {
             failConnection(
                 profile,
-                "Missing native binaries: ${missing.joinToString(", ")}. Open Preflight for build instructions.",
+                "${profile.protocol.displayName} requires Root Engine because Android blocks raw GRE " +
+                    "without root. Switch Engine Mode to Root in Settings.",
             )
-            return null
+            return ConnectOutcome.FatalError
         }
-        return map
+        val bridge = vpnServiceBridge
+        if (bridge == null) {
+            failConnection(profile, "Non-Root VpnService bridge is unavailable in this environment.")
+            return ConnectOutcome.FatalError
+        }
+
+        _tunnelState.value =
+            TunnelState.Connecting(
+                profileId = profile.id,
+                profileName = profile.name,
+                protocol = profile.protocol,
+                stage = "Starting Non-Root VpnService",
+            )
+        logBuffer.append(
+            LogSource.SYSTEM,
+            LogLevel.INFO,
+            "Starting ${profile.protocol.displayName} tunnel to ${profile.serverHost} via Non-Root VpnService",
+        )
+        val host = bridge.acquireHost()
+        if (host == null) {
+            failConnection(profile, "Could not start Android VpnService. Approve VPN permission and retry.")
+            return ConnectOutcome.FatalError
+        }
+
+        val runner =
+            UserspaceTunnelRunner(
+                host = host,
+                logger =
+                    object : UserspaceLogger {
+                        override fun log(
+                            source: LogSource,
+                            level: LogLevel,
+                            message: String,
+                        ) {
+                            logBuffer.append(source, level, message)
+                        }
+                    },
+            )
+        activeUserspaceRunner = runner
+
+        val endReason =
+            runner.runSession(
+                profile = profile,
+                onStage = { stage ->
+                    if (!userInitiatedDisconnect) {
+                        _tunnelState.value =
+                            TunnelState.Connecting(
+                                profileId = profile.id,
+                                profileName = profile.name,
+                                protocol = profile.protocol,
+                                stage = stage,
+                            )
+                    }
+                },
+                onConnected = { config, effectiveDns ->
+                    scope.launch {
+                        activeRecordId = profileRepository.startConnectionRecord(profile)
+                    }
+                    _tunnelState.value =
+                        TunnelState.Connected(
+                            profileId = profile.id,
+                            profileName = profile.name,
+                            protocol = profile.protocol,
+                            interfaceName = "tun0",
+                            assignedIp = config.localIp,
+                            gatewayIp = config.peerIp,
+                            activeDns = effectiveDns,
+                            routingMode = profile.routingMode,
+                            killSwitchActive = false,
+                            connectedAtEpochMs = System.currentTimeMillis(),
+                            activeEngine = EngineMode.NON_ROOT,
+                        )
+                    logBuffer.append(
+                        LogSource.SYSTEM,
+                        LogLevel.INFO,
+                        "Non-Root tunnel connected on tun0 (${config.localIp} -> ${config.peerIp})",
+                    )
+                    startTrafficLoop(
+                        pollCounters = {
+                            val c = runner.currentCounters()
+                            c.rxBytes to c.txBytes
+                        },
+                        onInterfaceLost = {},
+                    )
+                },
+            )
+
+        monitorJob?.cancel()
+        activeUserspaceRunner = null
+        bridge.stopService()
+        return if (userInitiatedDisconnect) {
+            ConnectOutcome.FatalError
+        } else {
+            ConnectOutcome.RetryableFailure(endReason)
+        }
+    }
+
+    private fun startTrafficLoop(
+        pollCounters: suspend () -> Pair<Long, Long>?,
+        onInterfaceLost: () -> Unit,
+    ) {
+        monitorJob?.cancel()
+        monitorJob =
+            scope.launch(Dispatchers.IO) {
+                var previousRx = 0L
+                var previousTx = 0L
+                var initialized = false
+                val rxHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
+                val txHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
+
+                while (isActive && !userInitiatedDisconnect) {
+                    delay(TRAFFIC_POLL_MS)
+                    val counters = pollCounters()
+                    if (counters == null) {
+                        if (!userInitiatedDisconnect) onInterfaceLost()
+                        break
+                    }
+                    val (rxBytes, txBytes) = counters
+                    val rxRate = if (initialized) (rxBytes - previousRx).coerceAtLeast(0L) else 0L
+                    val txRate = if (initialized) (txBytes - previousTx).coerceAtLeast(0L) else 0L
+                    previousRx = rxBytes
+                    previousTx = txBytes
+                    initialized = true
+
+                    if (rxHistory.size >= SPARKLINE_CAPACITY) rxHistory.removeFirst()
+                    if (txHistory.size >= SPARKLINE_CAPACITY) txHistory.removeFirst()
+                    rxHistory.addLast(rxRate)
+                    txHistory.addLast(txRate)
+
+                    val current = _tunnelState.value
+                    if (current is TunnelState.Connected) {
+                        _tunnelState.value =
+                            current.copy(
+                                trafficStats =
+                                    TrafficStats(
+                                        rxBytes = rxBytes,
+                                        txBytes = txBytes,
+                                        rxBytesPerSec = rxRate,
+                                        txBytesPerSec = txRate,
+                                        rxHistory = rxHistory.toList(),
+                                        txHistory = txHistory.toList(),
+                                    ),
+                            )
+                    }
+                }
+            }
     }
 
     private suspend fun launchDaemons(
@@ -368,60 +536,6 @@ class TunnelController(
         return null
     }
 
-    private fun startTrafficMonitor(
-        profile: Profile,
-        interfaceName: String,
-    ) {
-        monitorJob?.cancel()
-        monitorJob =
-            scope.launch(Dispatchers.IO) {
-                var previousRx = 0L
-                var previousTx = 0L
-                var initialized = false
-                val rxHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
-                val txHistory = ArrayDeque<Long>(SPARKLINE_CAPACITY)
-
-                while (isActive && !userInitiatedDisconnect) {
-                    delay(TRAFFIC_POLL_MS)
-                    val res = rootShell.exec("cat /proc/net/dev")
-                    val counters = TrafficStatsParser.parseProcNetDev(res.stdout, interfaceName)
-                    if (counters == null) {
-                        if (!userInitiatedDisconnect) {
-                            logBuffer.append(LogSource.PPPD, LogLevel.ERROR, "$interfaceName disappeared.")
-                            triggerReconnect(profile, reason = "$interfaceName dropped")
-                        }
-                        break
-                    }
-                    val rxRate = if (initialized) (counters.rxBytes - previousRx).coerceAtLeast(0L) else 0L
-                    val txRate = if (initialized) (counters.txBytes - previousTx).coerceAtLeast(0L) else 0L
-                    previousRx = counters.rxBytes
-                    previousTx = counters.txBytes
-                    initialized = true
-
-                    if (rxHistory.size >= SPARKLINE_CAPACITY) rxHistory.removeFirst()
-                    if (txHistory.size >= SPARKLINE_CAPACITY) txHistory.removeFirst()
-                    rxHistory.addLast(rxRate)
-                    txHistory.addLast(txRate)
-
-                    val current = _tunnelState.value
-                    if (current is TunnelState.Connected) {
-                        _tunnelState.value =
-                            current.copy(
-                                trafficStats =
-                                    TrafficStats(
-                                        rxBytes = counters.rxBytes,
-                                        txBytes = counters.txBytes,
-                                        rxBytesPerSec = rxRate,
-                                        txBytesPerSec = txRate,
-                                        rxHistory = rxHistory.toList(),
-                                        txHistory = txHistory.toList(),
-                                    ),
-                            )
-                    }
-                }
-            }
-    }
-
     private fun triggerReconnect(
         profile: Profile,
         reason: String,
@@ -462,6 +576,11 @@ class TunnelController(
     }
 
     private suspend fun teardownTunnelResources(keepKillSwitch: Boolean) {
+        activeUserspaceRunner?.stop()
+        activeUserspaceRunner = null
+        vpnServiceBridge?.stopService()
+        if (settingsStore.settings.value.engineMode == EngineMode.NON_ROOT) return
+        if (!rootShell.isRootGranted()) return
         val cmds =
             RoutingCommandBuilder.buildFullCleanupCommands(
                 runtimeDir = runtimeDir,
@@ -497,6 +616,7 @@ class TunnelController(
     }
 
     private fun cancelAllJobs() {
+        activeUserspaceRunner?.stop()
         lifecycleJob?.cancel()
         lifecycleJob = null
         monitorJob?.cancel()
@@ -564,6 +684,71 @@ private class TunnelLogBuffer {
         private const val MAX_LOG_ENTRIES = 500
     }
 }
+
+private suspend fun applyRoutingPlan(
+    rootShell: RootShell,
+    logBuffer: TunnelLogBuffer,
+    profile: Profile,
+    interfaceName: String,
+    serverEndpointIp: String,
+    resolvedDns: List<String>,
+) {
+    val routingCommands =
+        RoutingCommandBuilder.buildApplyRoutingCommands(
+            profile = profile,
+            interfaceName = interfaceName,
+            serverEndpointIp = serverEndpointIp,
+            resolvedDnsServers = resolvedDns,
+        )
+    routingCommands.forEach { cmd ->
+        val res = rootShell.exec(cmd)
+        if (!res.isSuccess && res.stderr.isNotEmpty()) {
+            logBuffer.append(LogSource.ROUTING, LogLevel.WARN, res.stderr.joinToString(" "))
+        }
+    }
+}
+
+private suspend fun resolveProfileBinaries(
+    binaryResolver: BinaryResolver,
+    profile: Profile,
+    customDir: String,
+): Pair<Map<String, String>, List<String>> {
+    val map = mutableMapOf<String, String>()
+    val missing = mutableListOf<String>()
+    for (name in profile.protocol.requiredBinaries) {
+        val check = binaryResolver.resolve(name, customDir)
+        val path = check.resolvedPath
+        if (check.isExecutable && path != null) {
+            map[name] = path
+        } else {
+            missing += name
+        }
+    }
+    return map to missing
+}
+
+private suspend fun determineEffectiveEngine(
+    preferred: EngineMode,
+    customBinaryDir: String,
+    profile: Profile,
+    rootShell: RootShell,
+    binaryResolver: BinaryResolver,
+): EngineMode =
+    when (preferred) {
+        EngineMode.ROOT -> EngineMode.ROOT
+        EngineMode.NON_ROOT -> EngineMode.NON_ROOT
+        EngineMode.AUTO -> {
+            if (rootShell.isRootGranted()) {
+                val allReady =
+                    profile.protocol.requiredBinaries.all { bin ->
+                        binaryResolver.resolve(bin, customBinaryDir).isExecutable
+                    }
+                if (allReady) EngineMode.ROOT else EngineMode.NON_ROOT
+            } else {
+                EngineMode.NON_ROOT
+            }
+        }
+    }
 
 private suspend fun writeRuntimeFiles(
     rootShell: RootShell,

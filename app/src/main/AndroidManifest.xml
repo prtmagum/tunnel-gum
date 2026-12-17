@@ -45,6 +45,20 @@
         </service>
 
         <service
+            android:name=".service.TunnelGumVpnService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Non-root Android VpnService userspace tunnel for L2TP/IPsec, L2TP, and SSTP" />
+        </service>
+
+        <service
             android:name=".service.TunnelQuickSettingsTile"
             android:exported="true"
             android:icon="@drawable/ic_tunnel_tile"
