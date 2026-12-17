@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -66,7 +67,12 @@ fun TunnelGumApp(
     viewModel: TunnelGumViewModel,
 ) {
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var showAboutScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    BackHandler(enabled = showAboutScreen) {
+        showAboutScreen = false
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -143,21 +149,25 @@ fun TunnelGumApp(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Tunnel Gum") },
-            )
+            if (!showAboutScreen) {
+                TopAppBar(
+                    title = { Text("Tunnel Gum") },
+                )
+            }
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                AppTab.entries.forEachIndexed { index, tab ->
-                    NavigationBarItem(
-                        modifier = Modifier.testTag(tab.testTag),
-                        selected = selectedTabIndex == index,
-                        onClick = { selectedTabIndex = index },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
-                    )
+            if (!showAboutScreen) {
+                NavigationBar {
+                    AppTab.entries.forEachIndexed { index, tab ->
+                        NavigationBarItem(
+                            modifier = Modifier.testTag(tab.testTag),
+                            selected = selectedTabIndex == index,
+                            onClick = { selectedTabIndex = index },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                        )
+                    }
                 }
             }
         },
@@ -168,88 +178,93 @@ fun TunnelGumApp(
                     .fillMaxSize()
                     .padding(innerPadding),
         ) {
-            when (currentTab) {
-                AppTab.DASHBOARD ->
-                    DashboardScreen(
-                        uiState = uiState,
-                        onConnect = ::requestConnect,
-                        onDisconnect = viewModel::disconnect,
-                        onEngineModeChange = ::updateEngineMode,
-                        onOpenProfiles = { selectedTabIndex = AppTab.PROFILES.ordinal },
-                        onRunPing = viewModel::runPingProbe,
-                        onRunTcpProbe = viewModel::runTcpProbe,
-                        onRunRouteInspector = viewModel::runRouteInspector,
-                        onClearLogs = viewModel::clearLogs,
-                        onClearHistory = viewModel::clearConnectionHistory,
-                        onCopiedLogs = { viewModel.showMessage("Logs copied to clipboard") },
-                    )
+            if (showAboutScreen) {
+                AboutScreen(onBack = { showAboutScreen = false })
+            } else {
+                when (currentTab) {
+                    AppTab.DASHBOARD ->
+                        DashboardScreen(
+                            uiState = uiState,
+                            onConnect = ::requestConnect,
+                            onDisconnect = viewModel::disconnect,
+                            onEngineModeChange = ::updateEngineMode,
+                            onOpenProfiles = { selectedTabIndex = AppTab.PROFILES.ordinal },
+                            onRunPing = viewModel::runPingProbe,
+                            onRunTcpProbe = viewModel::runTcpProbe,
+                            onRunRouteInspector = viewModel::runRouteInspector,
+                            onClearLogs = viewModel::clearLogs,
+                            onClearHistory = viewModel::clearConnectionHistory,
+                            onCopiedLogs = { viewModel.showMessage("Logs copied to clipboard") },
+                        )
 
-                AppTab.PROFILES ->
-                    ProfilesScreen(
-                        profiles = uiState.profiles,
-                        tunnelState = uiState.tunnelState,
-                        onSaveProfile = viewModel::saveProfile,
-                        onDeleteProfile = viewModel::deleteProfile,
-                        onDuplicateProfile = viewModel::duplicateProfile,
-                        onTogglePin = viewModel::togglePin,
-                        onConnect = { profile ->
-                            requestConnect(profile)
-                            selectedTabIndex = AppTab.DASHBOARD.ordinal
-                        },
-                        onExportEncrypted = { passphrase ->
-                            scope.launch {
-                                val data = viewModel.exportProfiles(passphrase)
-                                shareExportFile(context, "tunnel-gum-backup.tgum", data, "application/octet-stream")
-                            }
-                        },
-                        onExportRedacted = {
-                            scope.launch {
-                                val data = viewModel.exportProfiles(passphrase = null)
-                                shareExportFile(context, "tunnel-gum-templates.json", data, "application/json")
-                            }
-                        },
-                        onRequestImport = {
-                            openDocumentLauncher.launch(arrayOf("*/*"))
-                        },
-                    )
+                    AppTab.PROFILES ->
+                        ProfilesScreen(
+                            profiles = uiState.profiles,
+                            tunnelState = uiState.tunnelState,
+                            onSaveProfile = viewModel::saveProfile,
+                            onDeleteProfile = viewModel::deleteProfile,
+                            onDuplicateProfile = viewModel::duplicateProfile,
+                            onTogglePin = viewModel::togglePin,
+                            onConnect = { profile ->
+                                requestConnect(profile)
+                                selectedTabIndex = AppTab.DASHBOARD.ordinal
+                            },
+                            onExportEncrypted = { passphrase ->
+                                scope.launch {
+                                    val data = viewModel.exportProfiles(passphrase)
+                                    shareExportFile(context, "tunnel-gum-backup.tgum", data, "application/octet-stream")
+                                }
+                            },
+                            onExportRedacted = {
+                                scope.launch {
+                                    val data = viewModel.exportProfiles(passphrase = null)
+                                    shareExportFile(context, "tunnel-gum-templates.json", data, "application/json")
+                                }
+                            },
+                            onRequestImport = {
+                                openDocumentLauncher.launch(arrayOf("*/*"))
+                            },
+                        )
 
-                AppTab.PREFLIGHT ->
-                    PreflightScreen(
-                        report = uiState.preflightReport,
-                        isRunning = uiState.isRunningPreflight,
-                        onRerun = viewModel::runPreflightCheck,
-                    )
+                    AppTab.PREFLIGHT ->
+                        PreflightScreen(
+                            report = uiState.preflightReport,
+                            isRunning = uiState.isRunningPreflight,
+                            onRerun = viewModel::runPreflightCheck,
+                        )
 
-                AppTab.SETTINGS ->
-                    SettingsScreen(
-                        settings = uiState.settings,
-                        profiles = uiState.profiles,
-                        onEngineModeChange = ::updateEngineMode,
-                        onThemeModeChange = { mode ->
-                            viewModel.updateSettings { it.copy(themeMode = mode) }
-                        },
-                        onDynamicColorChange = { enabled ->
-                            viewModel.updateSettings { it.copy(dynamicColor = enabled) }
-                        },
-                        onCustomBinaryDirSave = { dir ->
-                            viewModel.updateSettings(refreshPreflight = true) {
-                                it.copy(customBinaryDir = dir.trim())
-                            }
-                            viewModel.showMessage("Saved custom binary path and refreshed Preflight")
-                        },
-                        onAutoConnectOnBootChange = { enabled, targetId ->
-                            viewModel.updateSettings {
-                                it.copy(autoConnectOnBoot = enabled, bootProfileId = targetId)
-                            }
-                        },
-                        onExportDiagnosticBundle = {
-                            scope.launch {
-                                val bundle = viewModel.buildDiagnosticBundle()
-                                shareExportFile(context, "tunnel-gum-diagnostics.txt", bundle, "text/plain")
-                            }
-                        },
-                        onEmergencyNetworkReset = viewModel::emergencyNetworkReset,
-                    )
+                    AppTab.SETTINGS ->
+                        SettingsScreen(
+                            settings = uiState.settings,
+                            profiles = uiState.profiles,
+                            onEngineModeChange = ::updateEngineMode,
+                            onThemeModeChange = { mode ->
+                                viewModel.updateSettings { it.copy(themeMode = mode) }
+                            },
+                            onDynamicColorChange = { enabled ->
+                                viewModel.updateSettings { it.copy(dynamicColor = enabled) }
+                            },
+                            onCustomBinaryDirSave = { dir ->
+                                viewModel.updateSettings(refreshPreflight = true) {
+                                    it.copy(customBinaryDir = dir.trim())
+                                }
+                                viewModel.showMessage("Saved custom binary path and refreshed Preflight")
+                            },
+                            onAutoConnectOnBootChange = { enabled, targetId ->
+                                viewModel.updateSettings {
+                                    it.copy(autoConnectOnBoot = enabled, bootProfileId = targetId)
+                                }
+                            },
+                            onExportDiagnosticBundle = {
+                                scope.launch {
+                                    val bundle = viewModel.buildDiagnosticBundle()
+                                    shareExportFile(context, "tunnel-gum-diagnostics.txt", bundle, "text/plain")
+                                }
+                            },
+                            onEmergencyNetworkReset = viewModel::emergencyNetworkReset,
+                            onOpenAbout = { showAboutScreen = true },
+                        )
+                }
             }
         }
     }
