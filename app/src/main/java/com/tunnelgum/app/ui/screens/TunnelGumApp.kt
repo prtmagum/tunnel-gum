@@ -179,7 +179,10 @@ fun TunnelGumApp(
                     .padding(innerPadding),
         ) {
             if (showAboutScreen) {
-                AboutScreen(onBack = { showAboutScreen = false })
+                AboutScreen(
+                    onBack = { showAboutScreen = false },
+                    onShowMessage = viewModel::showMessage,
+                )
             } else {
                 when (currentTab) {
                     AppTab.DASHBOARD ->

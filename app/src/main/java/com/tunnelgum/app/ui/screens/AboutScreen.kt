@@ -24,7 +24,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Copyright
+import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
@@ -46,8 +48,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -87,10 +91,15 @@ private val OPEN_SOURCE_LICENSES =
 
 private const val REPO_URL = "https://github.com/prtmagum/tunnel-gum"
 private const val AUTHOR_URL = "https://github.com/prtmagum"
+private const val BANK_JAGO_ACCOUNT = "105001604643"
 
 @Composable
-fun AboutScreen(onBack: () -> Unit) {
+fun AboutScreen(
+    onBack: () -> Unit,
+    onShowMessage: (String) -> Unit = {},
+) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var showLicensesDialog by remember { mutableStateOf(false) }
 
     fun openUrl(url: String) {
@@ -253,6 +262,18 @@ fun AboutScreen(onBack: () -> Unit) {
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         AboutActionRow(
+                            icon = Icons.Default.LocalCafe,
+                            title = "Buy me a coffee",
+                            subtitle = "Bank Jago · $BANK_JAGO_ACCOUNT (tap to copy)",
+                            trailingIcon = Icons.Default.ContentCopy,
+                            testTag = "about_buy_coffee_row",
+                            onClick = {
+                                clipboard.setText(AnnotatedString(BANK_JAGO_ACCOUNT))
+                                onShowMessage("Copied Bank Jago account: $BANK_JAGO_ACCOUNT")
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        AboutActionRow(
                             icon = Icons.Default.Copyright,
                             title = "Open Source Licenses",
                             subtitle = "View third-party open-source libraries and licenses",
@@ -276,6 +297,7 @@ private fun AboutActionRow(
     title: String,
     subtitle: String,
     testTag: String,
+    trailingIcon: ImageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
     onClick: () -> Unit,
 ) {
     Row(
@@ -306,7 +328,7 @@ private fun AboutActionRow(
             )
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            imageVector = trailingIcon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
