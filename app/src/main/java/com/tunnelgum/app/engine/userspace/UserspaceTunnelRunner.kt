@@ -196,6 +196,7 @@ class UserspaceTunnelRunner(
 
         val deadline = System.currentTimeMillis() + 18_000L
         while (ppp.networkConfig == null && !ppp.terminated && System.currentTimeMillis() < deadline) {
+            ppp.tickNegotiation()
             val frame = runCatching { pollPpp() }.getOrNull()
             if (frame != null) {
                 ppp.handleIncomingFrame(frame)

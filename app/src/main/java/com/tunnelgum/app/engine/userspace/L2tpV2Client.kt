@@ -71,10 +71,9 @@ class L2tpV2Client(
 
     fun sendPppFrame(pppFrame: ByteArray) {
         if (closed || remoteTunnelId == 0 || remoteSessionId == 0) return
-        val out = ByteArrayOutputStream(pppFrame.size + 8)
-        // Data header: Length bit=1, Version=2 -> 0x4002
-        ByteCodec.writeU16(out, 0x4002)
-        ByteCodec.writeU16(out, pppFrame.size + 8)
+        val out = ByteArrayOutputStream(pppFrame.size + 6)
+        // Standard L2TPv2 data header (Version=2, no optional Length/Seq/Offset)
+        ByteCodec.writeU16(out, 0x0002)
         ByteCodec.writeU16(out, remoteTunnelId)
         ByteCodec.writeU16(out, remoteSessionId)
         out.write(pppFrame)

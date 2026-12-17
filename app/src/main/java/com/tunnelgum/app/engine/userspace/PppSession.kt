@@ -33,11 +33,15 @@ class PppSession(
     private var lcpPeerAcked = false
     private var negotiatedAuthProto = 0
     private var negotiatedChapAlg = 0
+    private var negotiatedMru = profile.mru
+    private var sendLcpMru = true
+    private var sendLcpMagic = true
 
     private var authCompleted = false
     private var ipcpLocalAcked = false
     private var ipcpPeerAcked = false
     private var ipcpStarted = false
+    private var lastControlTxMs = 0L
 
     private var assignedIp = byteArrayOf(0, 0, 0, 0)
     private var peerIp = byteArrayOf(0, 0, 0, 0)
@@ -62,8 +66,18 @@ class PppSession(
         private set
 
     fun start() {
-        logger.log(LogSource.PPPD, LogLevel.INFO, "Starting userspace PPP negotiation (MRU=${profile.mru})")
+        logger.log(LogSource.PPPD, LogLevel.INFO, "Starting userspace PPP negotiation (MRU=$negotiatedMru)")
         sendLcpConfigureRequest()
+    }
+
+    fun tickNegotiation() {
+        if (terminated || networkConfig != null) return
+        val now = System.currentTimeMillis()
+        if (now - lastControlTxMs < 1_500L) return
+        when {
+            !lcpLocalAcked -> sendLcpConfigureRequest()
+            ipcpStarted && !ipcpLocalAcked -> sendIpcpConfigureRequest()
+        }
     }
 
     fun sendIpPacket(ipPacket: ByteArray) {
@@ -109,7 +123,7 @@ class PppSession(
                         PAP_AUTH_ACK -> {
                             logger.log(LogSource.PPPD, LogLevel.INFO, "PAP authentication succeeded")
                             authCompleted = true
-                            startIpcp()
+                            sendIpcpConfigureRequest(initial = true)
                         }
                         PAP_AUTH_NAK -> {
                             failureReason = "PAP authentication failed: check username or password"
@@ -120,6 +134,11 @@ class PppSession(
             PROTO_CHAP -> handleChap(body)
             PROTO_IPCP -> handleIpcp(body)
             else -> {
+                logger.log(
+                    LogSource.PPPD,
+                    LogLevel.INFO,
+                    "Rejecting unsupported PPP protocol 0x${protocol.toString(16)}",
+                )
                 val rej = ByteCodec.concat(ByteCodec.u16Bytes(protocol), body)
                 sendControlPacket(PROTO_LCP, CODE_PROTO_REJ, nextId++, rej)
             }
@@ -127,13 +146,18 @@ class PppSession(
     }
 
     private fun sendLcpConfigureRequest() {
+        lastControlTxMs = System.currentTimeMillis()
         val opts = ByteArrayOutputStream()
-        opts.write(LCP_OPT_MRU)
-        opts.write(4)
-        ByteCodec.writeU16(opts, profile.mru)
-        opts.write(LCP_OPT_MAGIC)
-        opts.write(6)
-        ByteCodec.writeU32(opts, magicNumber)
+        if (sendLcpMru) {
+            opts.write(LCP_OPT_MRU)
+            opts.write(4)
+            ByteCodec.writeU16(opts, negotiatedMru)
+        }
+        if (sendLcpMagic) {
+            opts.write(LCP_OPT_MAGIC)
+            opts.write(6)
+            ByteCodec.writeU32(opts, magicNumber)
+        }
         sendControlPacket(PROTO_LCP, CODE_CONF_REQ, nextId++, opts.toByteArray())
     }
 
@@ -143,6 +167,7 @@ class PppSession(
         val id = body[1].toInt() and 0xFF
         val len = ByteCodec.readU16(body, 2).coerceAtMost(body.size)
         val data = body.copyOfRange(4, len)
+        logger.log(LogSource.PPPD, LogLevel.INFO, "RX LCP code=$code id=$id len=$len")
 
         when (code) {
             CODE_CONF_REQ -> handleLcpConfigureRequest(id, data)
@@ -150,7 +175,16 @@ class PppSession(
                 lcpLocalAcked = true
                 checkLcpOpened()
             }
-            CODE_CONF_NAK, CODE_CONF_REJ -> sendLcpConfigureRequest()
+            CODE_CONF_NAK -> {
+                negotiatedMru = parseLcpNakMru(data, negotiatedMru)
+                sendLcpConfigureRequest()
+            }
+            CODE_CONF_REJ -> {
+                val rejected = parseLcpRejectedTypes(data)
+                if (LCP_OPT_MRU in rejected) sendLcpMru = false
+                if (LCP_OPT_MAGIC in rejected) sendLcpMagic = false
+                sendLcpConfigureRequest()
+            }
             CODE_TERM_REQ -> {
                 sendControlPacket(PROTO_LCP, CODE_TERM_ACK, id, ByteArray(0))
                 terminated = true
@@ -229,7 +263,7 @@ class PppSession(
         when (negotiatedAuthProto) {
             0 -> {
                 authCompleted = true
-                startIpcp()
+                sendIpcpConfigureRequest(initial = true)
             }
             PROTO_PAP ->
                 sendControlPacket(
@@ -248,6 +282,7 @@ class PppSession(
         val id = body[1].toInt() and 0xFF
         val len = ByteCodec.readU16(body, 2).coerceAtMost(body.size)
         val data = body.copyOfRange(4, len)
+        logger.log(LogSource.PPPD, LogLevel.INFO, "RX CHAP code=$code id=$id len=$len")
 
         when (code) {
             CHAP_CHALLENGE -> handleChapChallenge(id, data)
@@ -259,7 +294,7 @@ class PppSession(
                 }
                 logger.log(LogSource.PPPD, LogLevel.INFO, "CHAP/MS-CHAPv2 authentication succeeded")
                 authCompleted = true
-                startIpcp()
+                sendIpcpConfigureRequest(initial = true)
             }
             CHAP_FAILURE -> {
                 failureReason = "Authentication failed: check username or password"
@@ -313,13 +348,12 @@ class PppSession(
         sendControlPacket(PROTO_CHAP, CHAP_RESPONSE, id, out.toByteArray())
     }
 
-    private fun startIpcp() {
-        if (ipcpStarted || !authCompleted) return
-        ipcpStarted = true
-        sendIpcpConfigureRequest()
-    }
-
-    private fun sendIpcpConfigureRequest() {
+    private fun sendIpcpConfigureRequest(initial: Boolean = false) {
+        if (initial) {
+            if (ipcpStarted || !authCompleted) return
+            ipcpStarted = true
+        }
+        lastControlTxMs = System.currentTimeMillis()
         val out = ByteArrayOutputStream()
         out.write(IPCP_OPT_IP)
         out.write(6)
@@ -343,6 +377,7 @@ class PppSession(
         val id = body[1].toInt() and 0xFF
         val len = ByteCodec.readU16(body, 2).coerceAtMost(body.size)
         val data = body.copyOfRange(4, len)
+        logger.log(LogSource.PPPD, LogLevel.INFO, "RX IPCP code=$code id=$id len=$len")
 
         when (code) {
             CODE_CONF_REQ -> handleIpcpPeerRequest(id, data)
@@ -501,6 +536,37 @@ class PppSession(
         private const val IPCP_OPT_PRIMARY_DNS = 129
         private const val IPCP_OPT_SECONDARY_DNS = 131
     }
+}
+
+private fun parseLcpNakMru(
+    options: ByteArray,
+    currentMru: Int,
+): Int {
+    var mru = currentMru
+    var pos = 0
+    while (pos + 2 <= options.size) {
+        val type = options[pos].toInt() and 0xFF
+        val len = options[pos + 1].toInt() and 0xFF
+        if (len < 2 || pos + len > options.size) break
+        if (type == 1 && len == 4) {
+            mru = ByteCodec.readU16(options, pos + 2).coerceIn(576, 1500)
+        }
+        pos += len
+    }
+    return mru
+}
+
+private fun parseLcpRejectedTypes(options: ByteArray): Set<Int> {
+    val types = mutableSetOf<Int>()
+    var pos = 0
+    while (pos + 2 <= options.size) {
+        val type = options[pos].toInt() and 0xFF
+        val len = options[pos + 1].toInt() and 0xFF
+        if (len < 2 || pos + len > options.size) break
+        types += type
+        pos += len
+    }
+    return types
 }
 
 private fun isPppAuthAllowed(

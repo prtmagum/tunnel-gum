@@ -91,7 +91,12 @@ fun TunnelGumApp(
         scope.launch {
             val useNonRoot = viewModel.requiresVpnConsent(profile)
             if (useNonRoot) {
-                val prepareIntent = runCatching { VpnService.prepare(context) }.getOrNull()
+                val prepareResult = runCatching { VpnService.prepare(context) }
+                val prepareIntent = prepareResult.getOrNull()
+                android.util.Log.d(
+                    "TunnelGum",
+                    "VpnService.prepare -> intent=${prepareIntent != null} err=${prepareResult.exceptionOrNull()}",
+                )
                 if (prepareIntent != null) {
                     pendingVpnConsentProfile = profile
                     vpnConsentLauncher.launch(prepareIntent)
