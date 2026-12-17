@@ -178,16 +178,33 @@ object IkeV1Payloads {
         return saOut.toByteArray()
     }
 
-    fun parseChosenPhase1Proposal(
-        saBody: ByteArray,
-        offered: List<Phase1Proposal> = DEFAULT_PHASE1_PROPOSALS,
-    ): Phase1Proposal? {
+    fun parseChosenPhase1Proposal(saBody: ByteArray): Phase1Proposal? {
         if (saBody.size < 16) return null
         val spiSize = saBody[14].toInt() and 0xFF
         val transformStart = 16 + spiSize
         if (transformStart + 8 > saBody.size) return null
         val chosenNum = saBody[transformStart + 4].toInt() and 0xFF
-        return offered.firstOrNull { it.transformNum == chosenNum }
+        val transformEnd = (transformStart + ByteCodec.readU16(saBody, transformStart + 2)).coerceAtMost(saBody.size)
+        val attrs = parseTransformTvAttrs(saBody, transformStart + 8, transformEnd)
+
+        val cipher =
+            when (attrs[1]) {
+                5 -> IkeCipherAlg.DES3
+                7 -> if (attrs[14] == 256) IkeCipherAlg.AES256 else IkeCipherAlg.AES128
+                else -> return null
+            }
+        val hash =
+            when (attrs[2]) {
+                4 -> IkeHashAlg.SHA256
+                else -> IkeHashAlg.SHA1
+            }
+        val dhGroup =
+            when (attrs[4]) {
+                5 -> IkeDhGroup.MODP1536
+                14 -> IkeDhGroup.MODP2048
+                else -> IkeDhGroup.MODP1024
+            }
+        return Phase1Proposal(chosenNum, cipher, hash, dhGroup)
     }
 
     fun buildPhase2SaBody(
@@ -226,10 +243,7 @@ object IkeV1Payloads {
         return saOut.toByteArray()
     }
 
-    fun parseChosenPhase2(
-        saBody: ByteArray,
-        offered: List<Phase2Proposal> = DEFAULT_PHASE2_PROPOSALS,
-    ): Pair<Long, Phase2Proposal>? {
+    fun parseChosenPhase2(saBody: ByteArray): Pair<Long, Phase2Proposal>? {
         if (saBody.size < 20) return null
         val spiSize = saBody[14].toInt() and 0xFF
         if (spiSize != 4) return null
@@ -237,8 +251,51 @@ object IkeV1Payloads {
         val transformStart = 20
         if (transformStart + 8 > saBody.size) return null
         val chosenNum = saBody[transformStart + 4].toInt() and 0xFF
-        val proposal = offered.firstOrNull { it.transformNum == chosenNum } ?: return null
-        return outboundSpi to proposal
+        val transformId = saBody[transformStart + 5].toInt() and 0xFF
+        val transformEnd = (transformStart + ByteCodec.readU16(saBody, transformStart + 2)).coerceAtMost(saBody.size)
+        val attrs = parseTransformTvAttrs(saBody, transformStart + 8, transformEnd)
+
+        val cipher =
+            when (transformId) {
+                3 -> IkeCipherAlg.DES3
+                12 -> if (attrs[6] == 256) IkeCipherAlg.AES256 else IkeCipherAlg.AES128
+                else -> return null
+            }
+        val hash =
+            when (attrs[5]) {
+                5 -> IkeHashAlg.SHA256
+                else -> IkeHashAlg.SHA1
+            }
+        val pfs =
+            when (attrs[3]) {
+                2 -> IkeDhGroup.MODP1024
+                5 -> IkeDhGroup.MODP1536
+                14 -> IkeDhGroup.MODP2048
+                else -> null
+            }
+        return outboundSpi to Phase2Proposal(chosenNum, cipher, hash, pfs)
+    }
+
+    private fun parseTransformTvAttrs(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+    ): Map<Int, Int> {
+        val attrs = mutableMapOf<Int, Int>()
+        var pos = start
+        while (pos + 4 <= end) {
+            val typeField = ByteCodec.readU16(data, pos)
+            val isTv = (typeField and 0x8000) != 0
+            val attrType = typeField and 0x7FFF
+            val valOrLen = ByteCodec.readU16(data, pos + 2)
+            if (isTv) {
+                attrs[attrType] = valOrLen
+                pos += 4
+            } else {
+                pos += 4 + valOrLen
+            }
+        }
+        return attrs
     }
 
     fun buildIpv4IdBody(

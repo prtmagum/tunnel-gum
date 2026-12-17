@@ -659,6 +659,7 @@ private class TunnelLogBuffer {
         rawMessage: String,
     ) {
         val sanitized = SecretRedactor.redact(rawMessage, knownSecrets)
+        runCatching { android.util.Log.d("TunnelGum", "[${source.label}] $sanitized") }
         val entry =
             LogEntry(
                 id = counter.getAndIncrement(),

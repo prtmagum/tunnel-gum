@@ -130,12 +130,30 @@ class UserspaceEngineTest {
     @Test
     fun ikeV1ProposalsAndL2tpAvpCodecRoundTrip() {
         val p1Sa = IkeV1Payloads.buildPhase1SaBody()
-        assertNotNull(IkeV1Payloads.parseChosenPhase1Proposal(p1Sa))
+        val parsedP1 = IkeV1Payloads.parseChosenPhase1Proposal(p1Sa)
+        assertNotNull(parsedP1)
+        assertEquals(IkeCipherAlg.AES256, parsedP1?.cipher)
+
+        // Responder re-numbering chosen AES-128 transform to #1 (MikroTik RouterOS behavior)
+        val aes128Resp =
+            IkeV1Payloads.buildPhase1SaBody(
+                listOf(
+                    com.tunnelgum.app.engine.userspace.Phase1Proposal(
+                        1,
+                        IkeCipherAlg.AES128,
+                        IkeHashAlg.SHA1,
+                        IkeDhGroup.MODP1024,
+                    ),
+                ),
+            )
+        assertEquals(IkeCipherAlg.AES128, IkeV1Payloads.parseChosenPhase1Proposal(aes128Resp)?.cipher)
 
         val p2Sa = IkeV1Payloads.buildPhase2SaBody(inboundSpi = 0xAABBCCDDL, udpEncapMode = 4)
         val parsedP2 = IkeV1Payloads.parseChosenPhase2(p2Sa)
         assertNotNull(parsedP2)
         assertEquals(0xAABBCCDDL, parsedP2?.first)
+        assertEquals(IkeCipherAlg.AES256, parsedP2?.second?.cipher)
+        assertEquals(IkeDhGroup.MODP1024, parsedP2?.second?.pfsGroup)
 
         val avps =
             ByteCodec.concat(

@@ -167,7 +167,15 @@ class IkeV1EspClient(
         ckyR = msg2.copyOfRange(8, 16)
         val m2Payloads = IkeV1Payloads.decodePayloads(msg2[16].toInt() and 0xFF, msg2, 28)
         val chosenSa = m2Payloads.firstOrNull { it.type == IkeV1Payloads.PAYLOAD_SA }?.body
-        val proposal = chosenSa?.let { IkeV1Payloads.parseChosenPhase1Proposal(it) } ?: return null
+        val proposal = chosenSa?.let { IkeV1Payloads.parseChosenPhase1Proposal(it) }
+        if (proposal == null) {
+            logger.log(
+                LogSource.CHARON,
+                LogLevel.ERROR,
+                "Phase 1 SA rejected or unrecognized (payloads=${m2Payloads.map { it.type }})",
+            )
+            return null
+        }
         val vids = m2Payloads.filter { it.type == IkeV1Payloads.PAYLOAD_VID }.map { it.body }
         useRfc3947 = vids.any { it.contentEquals(IkeV1Payloads.VID_RFC3947) } ||
             vids.none { it.contentEquals(IkeV1Payloads.VID_NATT_DRAFT02) }
@@ -253,7 +261,11 @@ class IkeV1EspClient(
         keys.iv = m6Cipher.copyOfRange(m6Cipher.size - keys.cipher.blockSize, m6Cipher.size)
         val m6Payloads = IkeV1Payloads.decodePayloads(msg6[16].toInt() and 0xFF, m6Plain, 0)
         if (m6Payloads.none { it.type == IkeV1Payloads.PAYLOAD_HASH }) {
-            logger.log(LogSource.CHARON, LogLevel.ERROR, "Phase 1 auth failed (check IPsec Pre-Shared Key)")
+            logger.log(
+                LogSource.CHARON,
+                LogLevel.ERROR,
+                "Phase 1 auth failed (msg6 payloads=${m6Payloads.map { it.type }}; check PSK)",
+            )
             return false
         }
         logger.log(LogSource.CHARON, LogLevel.INFO, "Phase 1 IKE_SA established over NAT-T UDP 4500")
@@ -499,25 +511,18 @@ class IkeV1EspClient(
     ): ByteArray? {
         val deadline = System.currentTimeMillis() + timeoutMs
         val expectedExchange = ikePacket[18].toInt() and 0xFF
+        val expectedMsgId = ByteCodec.readU32(ikePacket, 20)
         val buf = ByteArray(4096)
+        var nextResendMs = 0L
+
         while (!closed && System.currentTimeMillis() < deadline) {
-            sendIkeRaw(sock, ikePacket, isNatt)
-            val dp = DatagramPacket(buf, buf.size)
-            try {
-                sock.receive(dp)
-                val raw = buf.copyOf(dp.length)
-                val stripped =
-                    if (isNatt && raw.size > 4 && ByteCodec.readU32(raw, 0) == 0L) {
-                        raw.copyOfRange(4, raw.size)
-                    } else {
-                        raw
-                    }
-                if (stripped.size >= 28 && (stripped[18].toInt() and 0xFF) == expectedExchange) {
-                    return stripped
-                }
-            } catch (_: SocketTimeoutException) {
-                // Retry until deadline
+            val now = System.currentTimeMillis()
+            if (now >= nextResendMs) {
+                sendIkeRaw(sock, ikePacket, isNatt)
+                nextResendMs = now + 2_000L
             }
+            val matched = receiveIkePacketOnce(sock, buf, isNatt, expectedExchange, expectedMsgId)
+            if (matched != null) return matched
         }
         logger.log(
             LogSource.CHARON,
@@ -525,6 +530,45 @@ class IkeV1EspClient(
             "Timed out waiting for IKEv1 response (exchange=$expectedExchange)",
         )
         return null
+    }
+
+    private fun receiveIkePacketOnce(
+        sock: DatagramSocket,
+        buf: ByteArray,
+        isNatt: Boolean,
+        expectedExchange: Int,
+        expectedMsgId: Long,
+    ): ByteArray? {
+        val dp = DatagramPacket(buf, buf.size)
+        return try {
+            sock.soTimeout = 1_000
+            sock.receive(dp)
+            val raw = buf.copyOf(dp.length)
+            val stripped =
+                if (isNatt && raw.size > 4 && ByteCodec.readU32(raw, 0) == 0L) {
+                    raw.copyOfRange(4, raw.size)
+                } else {
+                    raw
+                }
+            if (stripped.size < 28) return null
+            val ex = stripped[18].toInt() and 0xFF
+            val rxMsgId = ByteCodec.readU32(stripped, 20)
+            val matched =
+                ex == expectedExchange &&
+                    (expectedExchange != IkeV1Payloads.EXCHANGE_QUICK_MODE || rxMsgId == expectedMsgId)
+            if (matched) {
+                stripped
+            } else {
+                logger.log(
+                    LogSource.CHARON,
+                    LogLevel.INFO,
+                    "Ignoring IKE packet exchange=$ex msgId=$rxMsgId while awaiting exchange=$expectedExchange",
+                )
+                null
+            }
+        } catch (_: SocketTimeoutException) {
+            null
+        }
     }
 
     private fun sendIkeRaw(
