@@ -11,6 +11,7 @@ object RoutingCommandBuilder {
     const val PRIORITY_NETD_HANDOFF = 11000
 
     const val CHAIN_DNS = "TUNNEL_GUM_DNS"
+    const val CHAIN_SNAT = "TUNNEL_GUM_SNAT"
     const val CHAIN_KILLSWITCH = "TUNNEL_GUM_KILLSWITCH"
 
     private val LOCAL_LAN_CIDRS =
@@ -55,6 +56,13 @@ object RoutingCommandBuilder {
                 }
             }
         }
+
+        // Ensure rerouted packets (e.g. OUTPUT DNS DNAT or sockets bound to wlan/rmnet IP)
+        // leave the tunnel with the ppp interface's assigned source address.
+        cmds += "iptables -t nat -N $CHAIN_SNAT 2>/dev/null || iptables -t nat -F $CHAIN_SNAT"
+        cmds += "iptables -t nat -C POSTROUTING -j $CHAIN_SNAT 2>/dev/null || " +
+            "iptables -t nat -I POSTROUTING 1 -j $CHAIN_SNAT"
+        cmds += "iptables -t nat -A $CHAIN_SNAT -o $interfaceName -j MASQUERADE"
 
         // DNS DNAT override in isolated nat chain (compatible with kernel 4.14 iptables).
         val primaryDns = resolvedDnsServers.firstOrNull()
@@ -105,6 +113,9 @@ object RoutingCommandBuilder {
             "iptables -t nat -D OUTPUT -j $CHAIN_DNS 2>/dev/null || true",
             "iptables -t nat -F $CHAIN_DNS 2>/dev/null || true",
             "iptables -t nat -X $CHAIN_DNS 2>/dev/null || true",
+            "iptables -t nat -D POSTROUTING -j $CHAIN_SNAT 2>/dev/null || true",
+            "iptables -t nat -F $CHAIN_SNAT 2>/dev/null || true",
+            "iptables -t nat -X $CHAIN_SNAT 2>/dev/null || true",
         )
 
     fun buildFullCleanupCommands(

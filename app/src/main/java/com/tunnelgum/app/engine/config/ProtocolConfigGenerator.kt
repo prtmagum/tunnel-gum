@@ -195,7 +195,6 @@ object ProtocolConfigGenerator {
         buildString {
             appendLine("ipparam tunnelgum")
             appendLine("noauth")
-            appendLine("nolock")
             appendLine("noipv6")
             appendLine("noresolvconf")
             if (!ipUpScriptPath.isNullOrBlank()) {
